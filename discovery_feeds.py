@@ -17,6 +17,8 @@ UPCURRENT_URL = "https://upcurrent.dev/data/api/today.json"
 UPCURRENT_CREDIT = {"name": "Upcurrent", "url": "https://upcurrent.dev/", "license": "CC BY 4.0"}
 NEWSNOW_URL = "http://127.0.0.1:4444/api/s"
 NEWSNOW_LOCAL_TIME = ZoneInfo("Asia/Shanghai")
+# Leave time for NewsNow to return a result after its own 10-second upstream wait.
+NEWSNOW_CHANNEL_TIMEOUTS = {"wallstreetcn-quick": 12}
 NEWSNOW_CHANNELS = (
     ("ithome", "IT Home", "ithome.com"),
     ("thepaper", "The Paper", "thepaper.cn"),
@@ -92,7 +94,8 @@ def newsnow_date(value):
 
 def fetch_newsnow_channel(channel, now):
     identifier, publisher, domain = channel
-    data = get_json(f"{NEWSNOW_URL}?{urlencode({'id': identifier})}", timeout=6)
+    timeout = NEWSNOW_CHANNEL_TIMEOUTS.get(identifier, 6)
+    data = get_json(f"{NEWSNOW_URL}?{urlencode({'id': identifier})}", timeout=timeout)
     if not isinstance(data, dict) or data.get("status") not in ("success", "cache") or not isinstance(data.get("items"), list):
         raise FeedError("Invalid NewsNow response")
     snapshot = newsnow_date(data.get("updatedTime"))

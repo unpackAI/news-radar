@@ -236,6 +236,97 @@ class NewsStoreTests(TestCase):
         self.assertEqual(story["publisher_count"], 1)
         self.assertEqual({report["url"] for report in story["reports"]}, {original["url"], discussion["url"]})
 
+    def test_cross_language_time_award_coverage_groups_three_reports(self):
+        sources = {"opentrends": "OpenTrends", "upcurrent": "Upcurrent", "newsnow": "NewsNow"}
+        techmeme = {
+            **article("opentrends", "award", timedelta(minutes=24)),
+            "title": "Time names Dario Amodei as its Person of the Year, citing Anthropic's role in AI and $1.5T IPO, "
+                     'and calls him a "perplexing paradox" and "reluctant businessman" (Billy Perrigo/Time)',
+            "url": "https://www.techmeme.com/261210/p22#a261210p22",
+            "publisher": "Techmeme",
+        }
+        ithome = {
+            **article("newsnow", "award", timedelta(minutes=18)),
+            "title": "Anthropic CEO 达里奥 · 阿莫代伊当选《时代》2026 年度人物",
+            "url": "https://www.ithome.com/1/040/150.htm",
+            "publisher": "IT Home",
+        }
+        wallstreet = {
+            **article("newsnow", "award", timedelta(minutes=1)),
+            "title": "Anthropic首席执行官达里奥·阿莫代伊当选《时代》2026年度人物",
+            "url": "https://wallstreetcn.com/livenews/3213482",
+            "publisher": "WallStreetCN",
+        }
+        table = {"opentrends": [techmeme], "upcurrent": [{**techmeme, "source_id": "upcurrent"}],
+                 "newsnow": [wallstreet, ithome]}
+        result = NewsStore(self.cache, sources, lambda source, now, **_: table[source]).refresh(NOW)
+        self.assertEqual(len(result["items"]), 1)
+        story = result["items"][0]
+        self.assertEqual(story["source_ids"], list(sources))
+        self.assertEqual(story["publisher_count"], 3)
+        self.assertEqual(story["report_count"], 3)
+        self.assertEqual(story["url"], techmeme["url"])
+        self.assertIn("Dario Amodei", story["title"])
+        self.assertEqual({report["url"] for report in story["reports"]},
+                         {techmeme["url"], ithome["url"], wallstreet["url"]})
+        self.assertEqual(result["top_stories"][0]["reports"], story["reports"])
+        self.assertEqual(result["top_weekly_stories"][0]["reports"], story["reports"])
+
+    def test_time_award_requires_same_winner_award_and_edition(self):
+        winner = "Alex Taylor was named TIME’s 2026 Person of the Year"
+        primary = {
+            **article("learnprompt", "original", timedelta(hours=3)),
+            "title": winner, "url": "https://time.com/example-person-of-the-year/", "publisher": "TIME",
+        }
+        coverage = {
+            **article("learnprompt", "coverage", timedelta(hours=1)),
+            "title": "TIME selects Alex Taylor as its 2026 Person of the Year, marking the end of a long campaign",
+        }
+        conflicts = [
+            winner.replace("2026", "2025"),
+            winner.replace("Alex", "Jamie"),
+            winner.replace("Person", "Businessperson"),
+            winner + " finalist",
+            winner.replace("was named", "could be named"),
+            winner.replace("was named", "was not named"),
+            winner.replace("TIME’s", "Fortune’s"),
+        ]
+        for index, conflict in enumerate(conflicts):
+            with self.subTest(conflict=conflict), TemporaryDirectory() as directory:
+                unrelated = {**article("learnprompt", "unrelated", timedelta(minutes=30 + index)), "title": conflict}
+                result = NewsStore(Path(directory) / "feed.json", {"learnprompt": "LearnPrompt"},
+                                   lambda *_args, **_kwargs: [primary, coverage, unrelated]).refresh(NOW)
+                self.assertEqual(len(result["items"]), 2)
+                grouped = next(item for item in result["items"] if item["report_count"] == 2)
+                self.assertEqual(grouped["url"], primary["url"])
+                self.assertEqual({report["url"] for report in grouped["reports"]}, {primary["url"], coverage["url"]})
+
+    def test_groups_a_bilingual_product_plan_with_shared_attribution(self):
+        sources = {"upcurrent": "Upcurrent", "opentrends": "OpenTrends", "newsnow": "NewsNow"}
+        english = {
+            **article("upcurrent", "amazon-plan", timedelta(minutes=15)),
+            "title": 'Amazon SVP Panos Panay says the company plans "a whole slew of new devices" over the coming '
+                     'years, including a push into mobile AI gadgets "for sure" in 2027',
+            "url": "https://www.techmeme.com/261210/p16#a261210p16",
+        }
+        credited = {**english, "source_id": "opentrends", "title": english["title"] + " (Mark Gurman/Bloomberg)"}
+        chinese = {
+            **article("newsnow", "amazon-plan", timedelta(hours=1)),
+            "title": "亚马逊计划从2027年开始推出“一系列”移动Alexa AI设备。（彭博）",
+            "url": "https://wallstreetcn.com/livenews/3213418",
+        }
+        later_plan = {**chinese, "title": chinese["title"].replace("2027", "2028"),
+                      "url": "https://wallstreetcn.com/livenews/3213500"}
+        table = {"upcurrent": [english], "opentrends": [credited], "newsnow": [chinese, later_plan]}
+        result = NewsStore(self.cache, sources, lambda source, now, **_: table[source]).refresh(NOW)
+
+        self.assertEqual(len(result["items"]), 2)
+        grouped = next(item for item in result["items"] if item["report_count"] == 2)
+        self.assertEqual(grouped["source_ids"], list(sources))
+        self.assertEqual(grouped["publisher_count"], 1)
+        self.assertEqual({report["url"] for report in grouped["reports"]}, {credited["url"], chinese["url"]})
+        self.assertIn(later_plan["url"], {item["url"] for item in result["items"]})
+
     def test_discussion_link_stays_separate_if_original_cannot_be_identified(self):
         shared = {**article("learnprompt", "annual-report", timedelta(hours=1)), "title": "State of AI, 2026"}
         urls = ["https://news.ycombinator.com/item?id=50810899", "https://openrouter.ai/state-of-ai/2026",

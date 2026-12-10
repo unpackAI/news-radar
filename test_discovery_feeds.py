@@ -104,6 +104,26 @@ class DiscoveryFeedTests(unittest.TestCase):
         self.assertEqual(row["published_at"], "2026-12-09T07:50:00+00:00")
         self.assertEqual(row["kind"], "article")
 
+    def test_newsnow_can_keep_the_slower_wallstreetcn_response(self):
+        timeouts = {}
+
+        def get_channel(url, *, timeout):
+            channel = parse_qs(urlsplit(url).query)["id"][0]
+            timeouts[channel] = timeout
+            entries = []
+            if channel == "wallstreetcn-quick":
+                if timeout < 10.5:
+                    raise TimeoutError("NewsNow has not returned WallStreetCN yet")
+                entries = [{"title": "AI芯片发布", "url": "https://wallstreetcn.com/livenews/123",
+                            "extra": {"date": 1796802600000}}]
+            return {"status": "success", "items": entries}
+
+        with patch("discovery_feeds.get_json", side_effect=get_channel):
+            row, = fetch_source("newsnow", NOW)
+
+        self.assertEqual(row["publisher"], "WallStreetCN")
+        self.assertEqual(timeouts, {"ithome": 6, "thepaper": 6, "wallstreetcn-quick": 12})
+
     def test_newsnow_reads_it_home_publication_time_in_shanghai(self):
         payload = {"status": "success", "items": [{
             "title": "AI芯片发布",
