@@ -98,6 +98,27 @@ class TranslationRoutingTests(unittest.TestCase):
             self.assertEqual(translator.translate_items("ru", items[:1]), (["Первый"], 0))
         translate_pair.assert_called_once_with("en", "ru", ["First item", "Second item"])
 
+    def test_english_pivot_can_be_reused_across_target_languages(self):
+        translator = NewsTranslator()
+        items = [headline("长期采用的模型")]
+        with patch.object(translator, "_run_worker", side_effect=[
+            ["Model in long-term use"], ["Modelo en uso"], ["نموذج قيد الاستخدام"],
+        ]) as run:
+            self.assertEqual(translator.translate_items("en", items), (["Model in long-term use"], 0))
+            self.assertEqual(translator.translate_items("es", items), (["Modelo en uso"], 0))
+            self.assertEqual(translator.translate_items("ar", items), (["نموذج قيد الاستخدام"], 0))
+        self.assertEqual([call.args for call in run.call_args_list], [
+            ("zh", "en", ["长期采用的模型"]),
+            ("en", "es", ["Model in long-term use"]),
+            ("en", "ar", ["Model in long-term use"]),
+        ])
+
+    def test_worker_runs_at_lower_priority_where_nice_is_available(self):
+        with (patch("translation.NICE_EXECUTABLE", "/usr/bin/nice", create=True),
+              patch("translation.subprocess.run", return_value=CompletedProcess([], 0, stdout='["Titre"]')) as run):
+            self.assertEqual(NewsTranslator().translate_items("fr", [headline("Title")]), (["Titre"], 0))
+        self.assertEqual(run.call_args.args[0][:4], ["/usr/bin/nice", "-n", "10", "node"])
+
 
 class ModelInstallerTests(unittest.TestCase):
     @staticmethod

@@ -10,6 +10,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from math import isfinite
 from pathlib import Path
+from sqlite3 import Error as TranslationStorageError
 from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
@@ -18,8 +19,9 @@ import feeds
 import primary_feeds
 from dashboard_wire import compact_dashboard
 from news_store import WINDOW_DAYS, NewsStore, file_revision
+from saved_translations import SavedTranslations, TranslationRefresher
 from stories import canonical_url, read_timestamp
-from translation import LANGUAGES, translate_items
+from translation import LANGUAGES
 
 
 ROOT = Path(__file__).resolve().parent
@@ -30,6 +32,7 @@ DEFAULT_REFRESH_INTERVAL = 300
 DASHBOARD_FEED_PATH = "/api/feed"
 PARTNER_FEED_PATH = "/api/v1/feed"
 CACHE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError)
+TRANSLATION_READ_ERRORS = (OSError, TranslationStorageError)
 REVALIDATED_STATIC_SUFFIXES = {".html", ".js", ".css"}
 CACHED_ASSET_SUFFIXES = {".avif", ".gif", ".ico", ".jpg", ".jpeg", ".png", ".svg", ".webp", ".woff2"}
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -136,15 +139,26 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
 
     sources = {source: name for source, (name, _) in adapters.items()}
     store = NewsStore(cache_path, sources, fetch_source, partial_error=feeds.PartialFeedError)
-    refresher = FeedRefresher(store.refresh, refresh_interval)
+    translations = SavedTranslations(Path(cache_path).with_suffix(".translations.sqlite3"))
+    translator = TranslationRefresher(lambda: store.read_snapshot(datetime.now(timezone.utc)), translations)
+
+    def refresh():
+        store.refresh()
+        translator.wake()
+
+    refresher = FeedRefresher(refresh, refresh_interval)
 
     class RadarHTTPServer(ThreadingHTTPServer):
         def serve_forever(self, poll_interval=0.5):
             refresher.thread.start()
+            if refresh_interval is not None:
+                translator.start()
             try:
                 super().serve_forever(poll_interval=poll_interval)
             finally:
                 refresher.close()
+                if refresh_interval is not None:
+                    translator.close()
 
     class Handler(SimpleHTTPRequestHandler):
         cache_control = "no-store"
@@ -260,13 +274,13 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
                 self._json({"error": "Invalid translation request."}, HTTPStatus.BAD_REQUEST)
                 return
             try:
-                translations, failed = translate_items(language, items)
-            except RuntimeError as error:
-                self.log_error("Local translation unavailable: %s", error)
-                self._json({"error": "Local translation is temporarily unavailable."},
+                values, failed = translations.read_items(language, items)
+            except TRANSLATION_READ_ERRORS as error:
+                self.log_error("Could not read saved translations: %s", error)
+                self._json({"error": "Saved translations are temporarily unavailable."},
                            HTTPStatus.SERVICE_UNAVAILABLE)
                 return
-            self._json({"translations": translations, "failed": failed})
+            self._json({"translations": values, "failed": failed})
 
         def do_GET(self):
             if self._expected_origin() is None:
@@ -280,9 +294,16 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 self.send_error(HTTPStatus.FORBIDDEN)
                 return
+            dashboard = path == DASHBOARD_FEED_PATH
+            query = parse_qs(target.query, keep_blank_values=True) if dashboard else {}
+            compact = query.get("compact") == ["1"]
+            languages = query.get("lang", [])
+            if languages and (len(languages) != 1 or languages[0] not in LANGUAGES):
+                self._json({"error": "Unsupported dashboard language."}, HTTPStatus.BAD_REQUEST)
+                return
+            language = languages[0] if languages else None
             now = datetime.now(timezone.utc)
             refreshing = refresher.is_refreshing()
-            compact = (path == DASHBOARD_FEED_PATH and parse_qs(target.query, keep_blank_values=True).get("compact") == ["1"])
             generation = None
             try:
                 result, generation = store.read_snapshot_with_revision(now)
@@ -293,15 +314,30 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
                           "cutoff": (now - timedelta(days=WINDOW_DAYS)).isoformat()}
             code = HTTPStatus.SERVICE_UNAVAILABLE if result["status"] == "unavailable" else HTTPStatus.OK
             etag = None
-            if path == DASHBOARD_FEED_PATH and code == HTTPStatus.OK and generation is not None:
+            if dashboard and code == HTTPStatus.OK and generation is not None:
                 revision, prepared_at = generation
                 revision = "-".join(f"{part:x}" for part in revision)
-                etag = f'W/"{revision}-{prepared_at.isoformat()}-{int(refreshing)}-{int(compact)}"'
+                tag_base = f"{revision}-{prepared_at.isoformat()}-{int(refreshing)}-{int(compact)}"
+                locale_revision = 0
+                if language:
+                    try:
+                        locale_revision = translations.revision(language)
+                    except TRANSLATION_READ_ERRORS as error:
+                        self.log_error("Could not read saved translation revision: %s", error)
+                        locale_revision = "unavailable"
+                etag = f'W/"{tag_base}-{language or "original"}-{locale_revision}"'
                 if self._not_modified(etag):
                     self.send_response(HTTPStatus.NOT_MODIFIED)
                     self.send_header("ETag", etag)
                     self.end_headers()
                     return
+                if language and locale_revision != "unavailable":
+                    try:
+                        result, locale_revision = translations.localize(result, language)
+                    except TRANSLATION_READ_ERRORS as error:
+                        self.log_error("Could not read saved translations: %s", error)
+                        locale_revision = "unavailable"
+                    etag = f'W/"{tag_base}-{language}-{locale_revision}"'
             if path == PARTNER_FEED_PATH:
                 body = partner_feed(result)
             else:

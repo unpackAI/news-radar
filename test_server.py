@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
+from sqlite3 import OperationalError
 from time import monotonic, sleep
 from unittest.mock import patch
 
@@ -144,32 +145,32 @@ class RadarRouteTests(unittest.TestCase):
             {"text": "A new model", "published_at": "2026-12-09T04:00:00+00:00"},
             {"text": "A new benchmark", "published_at": "2026-12-09T04:00:00Z"},
         ]
-        with patch.object(server, "translate_items", return_value=(["Новая модель", None], 1)) as translate:
+        with patch.object(server.SavedTranslations, "read_items", return_value=(["Новая модель", None], 1)) as read:
             status, result = self.post(
                 {"language": "ru", "items": items},
                 Origin=f"http://127.0.0.1:{self.httpd.server_port}",
             )
         self.assertEqual(status, 200)
         self.assertEqual(result, {"translations": ["Новая модель", None], "failed": 1})
-        translate.assert_called_once_with("ru", items)
+        read.assert_called_once_with("ru", items)
 
     def test_rejects_cross_origin_translation_requests(self):
-        with patch.object(server, "translate_items") as translate:
+        with patch.object(server.SavedTranslations, "read_items") as read:
             status, _ = self.post({"language": "zh", "items": []}, Origin="http://example.com")
         self.assertEqual(status, 403)
-        translate.assert_not_called()
+        read.assert_not_called()
 
     def test_rejects_unsupported_languages_and_oversized_batches(self):
-        with patch.object(server, "translate_items") as translate:
+        with patch.object(server.SavedTranslations, "read_items") as read:
             self.assertEqual(self.post({"language": "it", "items": []})[0], 400)
             self.assertEqual(self.post({"language": "en", "items": [{}] * 101})[0], 400)
             oversized = {"Content-Length": str(server.MAX_TRANSLATION_BODY + 1)}
             self.assertEqual(self.post(None, **oversized)[0], 413)
-        translate.assert_not_called()
+        read.assert_not_called()
 
-    def test_reports_unavailable_local_model(self):
+    def test_reports_unavailable_saved_translations_to_legacy_client(self):
         items = [{"text": "A new model", "published_at": "2026-12-09T04:00:00Z"}]
-        with patch.object(server, "translate_items", side_effect=RuntimeError("missing model")):
+        with patch.object(server.SavedTranslations, "read_items", side_effect=OperationalError("busy")):
             status, result = self.post({"language": "zh", "items": items})
         self.assertEqual(status, 503)
         self.assertIn("error", result)
@@ -250,6 +251,50 @@ class ScheduledRefreshTests(unittest.TestCase):
         self.assertNotEqual(compact_etag, regular_etag)
         self.assertEqual(self.request("/api/feed?compact=1", **{"If-None-Match": compact_etag})[0], 304)
 
+    def test_dashboard_language_variants_have_distinct_validators_and_original_fallback(self):
+        self.seed_cache()
+        self.serve(lambda *_: [], None)
+        status, original, original_etag = self.request("/api/feed?compact=1")
+        self.assertEqual(status, 200)
+        status, arabic, arabic_etag = self.request(
+            "/api/feed?compact=1&lang=ar", **{"If-None-Match": original_etag})
+        self.assertEqual(status, 200)
+        self.assertEqual(arabic["items"], original["items"])
+        self.assertNotEqual(arabic_etag, original_etag)
+        self.assertEqual(self.request("/api/feed?compact=1&lang=ar", **{"If-None-Match": arabic_etag})[0], 304)
+        self.assertEqual(self.request("/api/feed?compact=1&lang=it")[0], 400)
+        self.assertEqual(self.request("/api/v1/feed?lang=it")[0], 200)
+
+    def test_saved_translation_arrives_even_if_the_news_snapshot_did_not_change(self):
+        self.seed_cache()
+        self.serve(lambda *_: [], None)
+        route = "/api/feed?compact=1&lang=es"
+        with (patch.object(server.SavedTranslations, "revision", return_value=0) as revision,
+              patch.object(server.SavedTranslations, "localize") as localize):
+            def ready(snapshot, language):
+                self.assertEqual(language, "es")
+                if revision.return_value == 0:
+                    return snapshot, 0
+                localized = {key: [dict(item, title="Historia guardada") for item in snapshot[key]]
+                             for key in ("items", "top_stories", "top_weekly_stories")}
+                return {**snapshot, **localized}, 1
+
+            localize.side_effect = ready
+            status, original, old_etag = self.request(route)
+            self.assertEqual(status, 200)
+            localize.reset_mock()
+            self.assertEqual(self.request(route, **{"If-None-Match": old_etag})[0], 304)
+            localize.assert_not_called()
+
+            revision.return_value = 1
+            status, localized, etag = self.request(route, **{"If-None-Match": old_etag})
+            self.assertEqual(status, 200)
+            self.assertNotEqual(etag, old_etag)
+            self.assertEqual(localized["refreshed_at"], original["refreshed_at"])
+            self.assertEqual(localized["items"][0]["title"], "Historia guardada")
+            self.assertIsInstance(localized["top_stories"][0], list)
+            self.assertEqual(self.request(route, **{"If-None-Match": etag})[0], 304)
+
     def test_https_proxy_routes_keep_public_origin_and_loopback_access(self):
         self.seed_cache()
         public_host = "radar.example.com"
@@ -260,12 +305,12 @@ class ScheduledRefreshTests(unittest.TestCase):
         self.assertEqual(self.request("/api/feed", Host=public_host)[0], 200)
         self.assertEqual(self.request("/api/v1/feed", "HEAD", Host=public_host)[0], 200)
         self.assertEqual(self.request("/api/v1/feed")[0], 200)
-        with patch.object(server, "translate_items", return_value=([], 0)) as translate:
+        with patch.object(server.SavedTranslations, "read_items", return_value=([], 0)) as read:
             code, _, _ = self.request("/api/translate", "POST", body='{"language":"zh","items":[]}',
                                       Host=public_host, Origin=public_origin,
                                       **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
             self.assertEqual(code, 200)
-            translate.assert_called_once_with("zh", [])
+            read.assert_called_once_with("zh", [])
 
     def test_https_proxy_rejects_mismatched_hosts_origins_and_forwarded_values(self):
         public_host = "radar.example.com"
