@@ -240,8 +240,9 @@ html[dir="rtl"] .masthead-title { letter-spacing: normal; }
   font: .75rem/1.4 var(--mono);
   white-space: nowrap;
 }
-.feed-tools { display: flex; align-items: center; gap: .75rem; margin-inline-start: auto; }
-.connect-app {
+.feed-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .75rem; margin-inline-start: auto; }
+.feed-links { display: flex; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
+.feed-action {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
@@ -257,8 +258,10 @@ html[dir="rtl"] .masthead-title { letter-spacing: normal; }
   text-decoration: none;
   white-space: nowrap;
 }
-.connect-app:hover { background: var(--panel); }
-.connect-app svg { inline-size: .83rem; block-size: .83rem; flex: none; }
+.feed-action:hover { background: var(--panel); }
+.feed-action svg { inline-size: .83rem; block-size: .83rem; flex: none; }
+.github-link { color: var(--ink); background: var(--white); border-color: var(--line); }
+.github-link:hover { background: var(--field); }
 .source-list { display: grid; gap: .25rem; }
 .source-picker { display: none; }
 .source-option {
@@ -468,7 +471,7 @@ html[dir="rtl"] :is(.story-arrow, .connect-app svg, .story-reports:not([open]) s
   .feed-heading { gap: .12rem .75rem; }
   .view-switch { flex-basis: 100%; gap: 0 .85rem; }
   .feed-tools { width: 100%; justify-content: space-between; }
-  .connect-app { min-block-size: 2.75rem; }
+  .feed-action { min-block-size: 2.75rem; }
   .story-reports summary { min-height: 2.75rem; }
 }
 @media (max-width: 23rem) {
