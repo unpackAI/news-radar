@@ -275,7 +275,7 @@ function showFeedState() {
   const recovery = hasStories ? ui.previous : ui.retry;
   const messages = {
     loading: ui.loading,
-    partial: hasStories ? `${ui.partial} ${ui.available}` : ui.partial,
+    partial: hasStories ? "" : ui.partial,
     cached: ui.cached,
     unavailable: checking ? ui.checking : `${ui.unavailable} ${recovery}`,
     unreachable: `${ui.feedFailed} ${recovery}`,

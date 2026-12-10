@@ -39,7 +39,7 @@ The Radar groups related articles using original links and matching evidence in 
 
 ### When a source goes quiet
 
-The dashboard and API read the saved snapshot while refreshes run in the background. A failed source keeps its previously collected stories in the feed until they age out. The dashboard explains when coverage is delayed, and the API reports what happened in a stable status field.
+The dashboard and API read the saved snapshot while refreshes run in the background. A failed source keeps its previously collected stories in the feed until they age out. Individual delays are shown alongside the source. The dashboard displays a notice when all it can show are saved stories or when the feed is unavailable. The API reports source health in a stable status field.
 
 ```mermaid
 flowchart TB
