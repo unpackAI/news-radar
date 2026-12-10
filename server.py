@@ -10,7 +10,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from math import isfinite
 from pathlib import Path
-from threading import Condition, Thread
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
 import discovery_feeds
@@ -29,7 +29,6 @@ MAX_TRANSLATION_TEXT = 800
 DEFAULT_REFRESH_INTERVAL = 300
 DASHBOARD_FEED_PATH = "/api/feed"
 PARTNER_FEED_PATH = "/api/v1/feed"
-REFRESH_PATH = "/api/feed/refresh"
 CACHE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError)
 REVALIDATED_STATIC_SUFFIXES = {".html", ".js", ".css"}
 CACHED_ASSET_SUFFIXES = {".avif", ".gif", ".ico", ".jpg", ".jpeg", ".png", ".svg", ".webp", ".woff2"}
@@ -47,43 +46,33 @@ class FeedRefresher:
     def __init__(self, refresh, interval):
         self.refresh = refresh
         self.interval = interval
-        self.condition = Condition()
-        self.pending = interval is not None
-        self.running = False
-        self.stopped = False
+        self.running = Event()
+        self.stopped = Event()
+        if interval is not None:
+            self.running.set()
         self.thread = Thread(target=self._run, name="radar-refresh", daemon=True)
 
-    def request(self):
-        with self.condition:
-            if not (self.running or self.pending):
-                self.pending = True
-                self.condition.notify()
-
     def is_refreshing(self):
-        with self.condition:
-            return self.pending or self.running
+        return self.running.is_set()
 
     def close(self):
-        with self.condition:
-            self.stopped = True
-            self.condition.notify()
+        self.stopped.set()
         self.thread.join()
+        self.running.clear()
 
     def _run(self):
-        while True:
-            with self.condition:
-                self.condition.wait_for(lambda: self.pending or self.stopped, timeout=self.interval)
-                if self.stopped:
-                    return
-                self.pending = False
-                self.running = True
+        if self.interval is None:
+            return
+        while not self.stopped.is_set():
+            self.running.set()
             try:
                 self.refresh()
             except Exception:
                 logger.exception("Could not refresh the Radar snapshot")
             finally:
-                with self.condition:
-                    self.running = False
+                self.running.clear()
+            if self.stopped.wait(self.interval):
+                return
 
 
 def translation_request(body):
@@ -251,15 +240,7 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
                 self._json({"error": "This request must come from the Radar’s origin."},
                            HTTPStatus.FORBIDDEN)
                 return
-            path = urlsplit(self.path).path
-            if path == REFRESH_PATH:
-                if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
-                    self._json({"error": "Refresh requests do not accept a body."}, HTTPStatus.BAD_REQUEST)
-                    return
-                refresher.request()
-                self._json({"refreshing": True}, HTTPStatus.ACCEPTED)
-                return
-            if path != "/api/translate":
+            if urlsplit(self.path).path != "/api/translate":
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             if self.headers.get_content_type() != "application/json":

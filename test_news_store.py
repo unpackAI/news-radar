@@ -140,22 +140,28 @@ class NewsStoreTests(TestCase):
         self.assertEqual(items[1]["published_at"], (NOW - timedelta(hours=1)).isoformat())
         self.assertEqual(items[1]["url"], "https://example.com/same?utm_source=lp")
 
-    def test_rapid_reload_respects_aihot_cache_interval(self):
+    def test_scheduled_checks_respect_source_intervals_across_restarts(self):
         calls = []
 
         def fetch(source, now, *, backfill):
             calls.append((source, now))
             return [article(source, source, timedelta(hours=1))]
 
-        store = NewsStore(self.cache, SOURCES, fetch)
+        sources = {**SOURCES, "upcurrent": "Upcurrent", "releases": "Official Releases",
+                   "newsnow": "NewsNow", "ainews": "Latent Space AINews"}
+        store = NewsStore(self.cache, sources, fetch)
         store.refresh(NOW)
-        quick = store.refresh(NOW + timedelta(seconds=15))
-        later = store.refresh(NOW + timedelta(seconds=61))
-        self.assertEqual(len(quick["items"]), 3)
-        self.assertEqual(len(later["items"]), 3)
-        self.assertEqual([stamp for source, stamp in calls if source == "aihot"],
-                         [NOW, NOW + timedelta(seconds=61)])
-        self.assertEqual(len([source for source, stamp in calls if source == "horizon"]), 3)
+        store = NewsStore(self.cache, sources, fetch)
+        for minutes in range(5, 61, 5):
+            snapshot = store.refresh(NOW + timedelta(minutes=minutes))
+            self.assertEqual(snapshot["status"], "ok")
+            self.assertEqual(len(snapshot["items"]), len(sources))
+
+        for source, interval in {"releases": 5, "aihot": 15, "upcurrent": 30, "newsnow": 30,
+                                 "learnprompt": 60, "horizon": 60, "ainews": 60}.items():
+            with self.subTest(source=source):
+                self.assertEqual([stamp for fetched, stamp in calls if fetched == source],
+                                 [NOW + timedelta(minutes=minutes) for minutes in range(0, 61, interval)])
 
     def test_related_coverage_groups_story_and_counts_independent_publishers(self):
         first = {

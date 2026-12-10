@@ -266,8 +266,6 @@ class ScheduledRefreshTests(unittest.TestCase):
                                       **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
             self.assertEqual(code, 200)
             translate.assert_called_once_with("zh", [])
-        code, _, _ = self.request("/api/feed/refresh", "POST", Host=public_host, Origin=public_origin)
-        self.assertEqual(code, 202)
 
     def test_https_proxy_rejects_mismatched_hosts_origins_and_forwarded_values(self):
         public_host = "radar.example.com"
@@ -283,7 +281,7 @@ class ScheduledRefreshTests(unittest.TestCase):
             {"Host": public_host, "Origin": public_origin, "Sec-Fetch-Site": "cross-site"},
         ):
             with self.subTest(headers=headers):
-                self.assertEqual(self.request("/api/feed/refresh", "POST", **headers)[0], 403)
+                self.assertEqual(self.request("/api/translate", "POST", **headers)[0], 403)
         self.assertEqual(self.request("/", Host="other.example.com", **forwarded)[0], 403)
 
     def test_public_origin_requires_a_canonical_https_host(self):
@@ -293,7 +291,7 @@ class ScheduledRefreshTests(unittest.TestCase):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 server.create_server(0, self.cache, public_origin=origin)
 
-    def test_warm_snapshot_is_immediate_during_partial_outage_and_manual_requests_coalesce(self):
+    def test_warm_snapshot_is_immediate_during_partial_outage(self):
         start = threading.Event()
         release = threading.Event()
         extra_refresh = threading.Event()
@@ -322,10 +320,7 @@ class ScheduledRefreshTests(unittest.TestCase):
             # The conditional request can cross the minute boundary used by rolling rankings.
             cache_check = self.request("/api/feed", **{"If-None-Match": cache_check[2]})
         self.assertEqual(cache_check[0], 304)
-        self.assertEqual(self.request("/api/feed/refresh", "POST", Origin="https://example.com")[0], 403)
-        for _ in range(2):
-            code, pending, _ = self.request("/api/feed/refresh", "POST")
-            self.assertEqual((code, pending), (202, {"refreshing": True}))
+        self.assertEqual(self.request("/api/feed/refresh", "POST")[0], 404)
         release.set()
 
         code, dashboard = self.wait_for_status("partial")
@@ -343,15 +338,51 @@ class ScheduledRefreshTests(unittest.TestCase):
             self.assertEqual(sources["one"]["status"], "error")
             self.assertEqual(sources["two"]["status"], "ok")
 
-    def test_manual_refresh_queues_a_background_check_from_idle(self):
-        self.serve(lambda source, now, **_: [article(source, source, now)], None)
-        code, before, _ = self.request("/api/feed")
-        self.assertEqual((code, before["refreshing"]), (503, False))
-        code, pending, _ = self.request("/api/feed/refresh", "POST")
-        self.assertEqual((code, pending), (202, {"refreshing": True}))
-        code, dashboard = self.wait_for_status("ok")
-        self.assertEqual(code, 200)
-        self.assertEqual({item["title"] for item in dashboard["items"]}, set(self.sources))
+    def test_retired_refresh_route_cannot_queue_work_or_change_the_saved_snapshot(self):
+        fetch_called = threading.Event()
+
+        def fetch(source, now, **_):
+            fetch_called.set()
+            return [article(source, source, now)]
+
+        self.seed_cache()
+        self.serve(fetch, None, public_origin="https://radar.example.com")
+        before = self.cache.read_bytes()
+        modified = self.cache.stat().st_mtime_ns
+        for headers in ({}, {"Host": "radar.example.com", "Origin": "https://radar.example.com"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("/api/feed/refresh", "POST", **headers)[0], 404)
+        self.assertFalse(fetch_called.wait(0.1))
+        code, snapshot, _ = self.request("/api/feed")
+        self.assertEqual((code, snapshot["refreshing"]), (200, False))
+        self.assertEqual(self.cache.read_bytes(), before)
+        self.assertEqual(self.cache.stat().st_mtime_ns, modified)
+
+    def test_scheduled_refresh_waits_the_interval_after_the_previous_completion(self):
+        interval = 0.1
+        first_started = threading.Event()
+        release_first = threading.Event()
+        second_started = threading.Event()
+        times = []
+
+        def fetch(source, now, **_):
+            if source == "one":
+                if not first_started.is_set():
+                    first_started.set()
+                    release_first.wait(2)
+                    times.append(monotonic())
+                elif not second_started.is_set():
+                    times.append(monotonic())
+                    second_started.set()
+            return []
+
+        self.serve(fetch, interval)
+        self.addCleanup(release_first.set)
+        self.assertTrue(first_started.wait(1))
+        self.assertFalse(second_started.wait(interval * 2))
+        release_first.set()
+        self.assertTrue(second_started.wait(1))
+        self.assertGreaterEqual(times[1] - times[0], interval)
 
     def test_both_routes_serve_saved_stories_when_all_adapters_fail(self):
         def offline(*args, **kwargs):
