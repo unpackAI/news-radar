@@ -40,7 +40,7 @@ The Radar groups related articles using original links and details that identify
 
 ### GitHub Projects
 
-Select **GitHub Projects** to see releases and new repositories from [16 watched AI teams](github_activity.py), including [Xiaomi MiMo](https://github.com/XiaomiMiMo). Each check uses [repository search](https://docs.github.com/en/rest/search/search#search-repositories), [public organization events](https://docs.github.com/en/rest/activity/events#list-public-organization-events), and [direct release feeds](github_release_feeds.py) for key projects. GitHub can publish organization events after the corresponding release appears.
+Select **GitHub Projects** to see releases and new repositories from [16 watched AI teams](github_activity.py), including [Xiaomi MiMo](https://github.com/XiaomiMiMo). Each check uses [repository search](https://docs.github.com/en/rest/search/search#search-repositories), [public organization events](https://docs.github.com/en/rest/activity/events#list-public-organization-events), and [direct release feeds](github_release_feeds.py) for key projects. GitHub can publish organization events after the corresponding release appears. When Search is unavailable, the Radar checks [the organizations’ repository lists](https://docs.github.com/en/rest/repos/repos#list-organization-repositories), keeps checking direct release feeds for every team, and rotates broader event checks to stay within GitHub’s quota.
 
 The Radar saves star counts on disk. Measured changes over 24 hours or seven days give a project a bounded boost in the matching ranking. The daily view can also use measured growth from [Upcurrent](https://upcurrent.dev/data.html).
 

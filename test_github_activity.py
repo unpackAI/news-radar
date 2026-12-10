@@ -64,6 +64,7 @@ class GitHubActivityTests(unittest.TestCase):
         self.events = {}
         self.counts = {}
         self.search_failure = False
+        self.search_primary_limit = False
         self.search_incomplete = False
 
     def open(self, request, timeout):
@@ -71,6 +72,8 @@ class GitHubActivityTests(unittest.TestCase):
         self.calls.append((address.path, parse_qs(address.query), dict(request.header_items())))
         parts = address.path.strip("/").split("/")
         if parts[0] == "orgs":
+            if parts[2] == "repos":
+                return response([repo for repo in self.repos if repo["full_name"].startswith(parts[1] + "/")])
             page = parse_qs(address.query).get("page", ["1"])[0]
             if page != "1":
                 return response(self.events.get((parts[1], page), []), ETag='"same"')
@@ -79,6 +82,11 @@ class GitHubActivityTests(unittest.TestCase):
             slug = "/".join(parts[1:])
             return response(repository(slug, self.counts.get(slug, 10),
                                        created_at=(NOW - timedelta(days=10)).isoformat()))
+        if self.search_primary_limit:
+            headers = HTTPMessage()
+            headers["X-RateLimit-Remaining"] = "0"
+            headers["X-RateLimit-Reset"] = str(int(NOW.timestamp()) + 4000)
+            raise HTTPError(request.full_url, 403, "Limited", headers, io.BytesIO())
         if self.search_failure:
             headers = HTTPMessage()
             headers["Retry-After"] = "4000"
@@ -141,6 +149,23 @@ class GitHubActivityTests(unittest.TestCase):
             self.assertEqual(raised.exception.items[0]["github_stars_checked_at"], NOW.isoformat())
         searches = [path for path, _, _ in self.calls if path == "/search/repositories"]
         self.assertEqual(len(searches), 5)
+
+    def test_search_limit_uses_all_org_repo_lists_and_rotates_events_within_core_budget(self):
+        self.search_primary_limit = True
+        self.repos.append(repository("QwenLM/old", created_at=(NOW - timedelta(days=31)).isoformat()))
+        for minutes in (0, 30):
+            offset = len(self.calls)
+            items = self.adapter().fetch(NOW + timedelta(minutes=minutes))
+            self.assertEqual({item["github_repo"] for item in items},
+                             {"QwenLM/Qwen-SVG", "XiaomiMiMo/MiMo-Research"})
+            core = [path for path, _, _ in self.calls[offset:] if path.startswith(("/orgs/", "/repos/"))]
+            self.assertEqual(len(core), 24)
+            self.assertCountEqual([path.split("/")[2] for path in core if path.endswith("/repos")],
+                                  GITHUB_OWNERS)
+        event_paths = [path for path, _, _ in self.calls if path.endswith("/events")]
+        self.assertCountEqual(event_paths, [f"/orgs/{owner}/events" for owner in GITHUB_OWNERS])
+        saved_repos = json.loads(self.state.read_text())["repos"]
+        self.assertNotIn("qwenlm/old", saved_repos)
 
     def test_core_request_limit_with_a_busy_release_round(self):
         self.repos = []

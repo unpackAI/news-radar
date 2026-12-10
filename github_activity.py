@@ -28,6 +28,8 @@ LOOKBACK = timedelta(days=7)
 OBSERVATION_TOLERANCE = timedelta(minutes=5)
 REST_LIMITS = {"core": (48, 3600), "search": (8, 60)}
 EXTRA_CORE_REQUESTS = 8
+CORE_PER_POLL = len(GITHUB_OWNERS) + EXTRA_CORE_REQUESTS
+ORG_REPOSITORY_PAGE_SIZE = 30
 EXTRA_RELEASE_FEEDS = 8
 REPOSITORY = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
 API_HEADERS = {
@@ -200,10 +202,10 @@ class GitHubActivity:
                 state["items"][key] = item
 
     @classmethod
-    def _repo(cls, state, entry, now, *, expected=None):
+    def _repo(cls, state, entry, now, *, expected=None, owner=None):
         if not isinstance(entry, dict):
             return
-        slug = repository_slug(entry.get("full_name"))
+        slug = repository_slug(entry.get("full_name"), owner)
         if not slug or (expected and slug.lower() != expected.lower()):
             return
         url = repository_url(entry.get("html_url"), slug)
@@ -318,17 +320,73 @@ class GitHubActivity:
             start = (now - LOOKBACK).date().isoformat()
             query = urlencode({"q": f"{qualifiers} created:>={start} fork:false archived:false",
                                "sort": "created", "order": "desc", "per_page": 100})
-            yield "/search/repositories?" + query
+            yield group, "/search/repositories?" + query
+
+    def _discover_repositories(self, state, now, requests):
+        fallback = {}
+        failures = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            searches = [(group, path, pool.submit(requests.get, path, bucket="search"))
+                        for group, path in self._search_pages(now)]
+            for group, path, future in searches:
+                try:
+                    count, total = self._search_results(state, future.result(), now)
+                    if total > count:
+                        second_count, _ = self._search_results(
+                            state, requests.get(path + "&page=2", bucket="search"), now,
+                        )
+                        if total > count + second_count:
+                            raise FeedError("GitHub repository search exceeded the page budget")
+                except FeedError as error:
+                    fallback.update(dict.fromkeys(group, error))
+
+            query = urlencode({"type": "sources", "sort": "created", "direction": "desc",
+                               "per_page": ORG_REPOSITORY_PAGE_SIZE})
+            listings = {owner: pool.submit(requests.get, f"/orgs/{owner}/repos?{query}")
+                        for owner in fallback}
+            active = {item["github_repo"].lower() for item in state["items"].values()}
+            active.update(state["activations"])
+            active.update(state["creations"])
+            for owner, future in listings.items():
+                try:
+                    self._repository_listing(state, owner, future.result(), now, active)
+                except FeedError as error:
+                    failures.append(f"{owner} repositories: {error} (search: {fallback[owner]})")
+        return failures, len(fallback)
+
+    @classmethod
+    def _repository_listing(cls, state, owner, entries, now, active):
+        if not isinstance(entries, list):
+            raise FeedError("GitHub organization repositories response was not a list")
+        cutoff = now - LOOKBACK
+        created_dates = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            slug = repository_slug(entry.get("full_name"), owner)
+            created = parse_time(entry.get("created_at"))
+            if created:
+                created_dates.append(created)
+            if slug and ((created and cutoff <= created <= now) or slug.lower() in active):
+                cls._repo(state, entry, now, owner=owner)
+        if len(entries) >= ORG_REPOSITORY_PAGE_SIZE and (not created_dates or min(created_dates) >= cutoff):
+            raise FeedError("GitHub organization repositories exceeded the page budget")
 
     def _discovery(self, state, now, requests, *, backfill):
-        failures = []
+        failures, core_used = self._discover_repositories(state, now, requests)
         heads = state.setdefault("event_heads", {})
         gaps = state.setdefault("event_gaps", {})
+        # Organization repository listings share the core quota with Events.
+        # During Search limits, check listings for every affected team and
+        # rotate Events. Official release feeds still run for all teams.
+        start = state.get("event_rotation", 0)
+        owners = GITHUB_OWNERS[start:] + GITHUB_OWNERS[:start]
+        owners = owners[:CORE_PER_POLL - core_used]
+        state["event_rotation"] = (start + len(owners)) % len(GITHUB_OWNERS)
+        core_used += len(owners)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            searches = {path: pool.submit(requests.get, path, bucket="search")
-                        for path in self._search_pages(now)}
             organizations = {owner: pool.submit(requests.get, f"/orgs/{owner}/events?per_page=100",
-                                               conditional=True) for owner in GITHUB_OWNERS}
+                                               conditional=True) for owner in owners}
             for owner, future in organizations.items():
                 try:
                     events = future.result()
@@ -341,24 +399,13 @@ class GitHubActivity:
                         heads[owner] = identifiers[:8]
                 except FeedError as error:
                     failures.append(f"{owner} events: {error}")
-            for path, future in searches.items():
-                try:
-                    page = future.result()
-                    count, total = self._search_results(state, page, now)
-                    if total > count:
-                        second_count, _ = self._search_results(
-                            state, requests.get(path + "&page=2", bucket="search"), now,
-                        )
-                        if total > count + second_count:
-                            raise FeedError("GitHub repository search exceeded the page budget")
-                except FeedError as error:
-                    failures.append(f"GitHub repository search: {error}")
 
         # A full page with no overlap can hide releases under unrelated activity.
         # Defer overflow in arrival order and rotate failed reads behind it.
         with ThreadPoolExecutor(max_workers=4) as pool:
+            continuation_budget = min(4, CORE_PER_POLL - core_used)
             continuations = {owner: pool.submit(requests.get, f"/orgs/{owner}/events?per_page=100&page=2",
-                                                conditional=True) for owner in list(gaps)[:4]}
+                                                conditional=True) for owner in list(gaps)[:continuation_budget]}
             for owner, future in continuations.items():
                 gaps.pop(owner)
                 try:
@@ -368,7 +415,7 @@ class GitHubActivity:
                 except FeedError as error:
                     failures.append(f"{owner} older events: {error}")
                     gaps[owner] = True
-        return failures, len(continuations)
+        return failures, CORE_PER_POLL - core_used - len(continuations)
 
     @classmethod
     def _search_results(cls, state, page, now):
@@ -428,9 +475,9 @@ class GitHubActivity:
             state = self._load()
             self._prune(state, now)
             requests = _GitHubRequests(state, now, self.open_url)
-            failures, extra_requests = self._discovery(state, now, requests, backfill=backfill)
+            failures, remaining_core = self._discovery(state, now, requests, backfill=backfill)
             failures.extend(self._release_articles(state, now))
-            failures.extend(self._measure_repos(state, now, requests, EXTRA_CORE_REQUESTS - extra_requests))
+            failures.extend(self._measure_repos(state, now, requests, remaining_core))
             self._save(state)
             items = self._record_items(state, now)
         if failures:
