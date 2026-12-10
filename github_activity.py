@@ -1,4 +1,4 @@
-"""Public GitHub activity and observed star counts for watched AI teams."""
+"""Discover new public GitHub projects and track their star counts."""
 
 import json
 import os
@@ -30,7 +30,6 @@ REST_LIMITS = {"core": (48, 3600), "search": (8, 60)}
 EXTRA_CORE_REQUESTS = 8
 CORE_PER_POLL = len(GITHUB_OWNERS) + EXTRA_CORE_REQUESTS
 ORG_REPOSITORY_PAGE_SIZE = 30
-EXTRA_RELEASE_FEEDS = 8
 REPOSITORY = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
 API_HEADERS = {
     "Accept": "application/vnd.github+json",
@@ -50,7 +49,7 @@ def repository_slug(value, owner=None):
     return f"{canonical_owner}/{repo}"
 
 
-def repository_url(value, slug, *, release=False):
+def repository_url(value, slug):
     if not isinstance(value, str) or any(char.isspace() or ord(char) < 32 or char == "\\" for char in value):
         return None
     try:
@@ -59,21 +58,16 @@ def repository_url(value, slug, *, release=False):
         return None
     if (address.scheme, address.netloc.lower(), address.query, address.fragment) != ("https", "github.com", "", ""):
         return None
-    parts = address.path.split("/", 3)
-    if len(parts) < 3 or "/".join(parts[1:3]).lower() != slug.lower():
-        return None
-    if not release and len(parts) == 3:
+    if address.path.lower() == f"/{slug.lower()}":
         return f"https://github.com/{slug}"
-    if release and len(parts) == 4 and re.fullmatch(r"releases/tag/.+", parts[3]):
-        return f"https://github.com/{slug}/{parts[3]}"
     return None
 
 
-def github_article(now, slug, *, url, title, summary, published, kind="article"):
+def github_article(now, slug, *, url, title, summary, published):
     item = news_item(SOURCE_ID, now, url=url, title=title, summary=summary,
                      published=published, publisher=slug.split("/")[0])
     if item:
-        item.update(kind=kind, is_primary=True, github_repo=slug)
+        item.update(kind="article", is_primary=True, github_repo=slug)
     return item
 
 
@@ -160,10 +154,9 @@ class _GitHubRequests:
 
 
 class GitHubActivity:
-    def __init__(self, state_path, *, open_url=None, release_feeds=None):
+    def __init__(self, state_path, *, open_url=None):
         self.state_path = Path(state_path)
         self.open_url = open_url or urlopen
-        self.release_feeds = release_feeds
         self.lock = Lock()
 
     def _load(self):
@@ -171,7 +164,7 @@ class GitHubActivity:
             return json.loads(self.state_path.read_text())
         except FileNotFoundError:
             return {key: {} for key in (
-                "repos", "items", "activations", "creations", "etags", "atom_etags", "retry", "calls",
+                "repos", "items", "activations", "creations", "etags", "retry", "calls",
                 "event_heads", "event_gaps",
             )}
         except (OSError, ValueError) as error:
@@ -192,17 +185,7 @@ class GitHubActivity:
                 temporary_path.unlink(missing_ok=True)
 
     @staticmethod
-    def _article(state, item):
-        if item:
-            base, separator, tag = item["url"].partition("/releases/tag/")
-            key = base.lower() + separator + tag
-            previous = state["items"].get(key)
-            if not previous or (previous.get("time_basis") == "observed"
-                                and item.get("time_basis") != "observed"):
-                state["items"][key] = item
-
-    @classmethod
-    def _repo(cls, state, entry, now, *, expected=None, owner=None):
+    def _repo(state, entry, now, *, expected=None, owner=None):
         if not isinstance(entry, dict):
             return
         slug = repository_slug(entry.get("full_name"), owner)
@@ -234,51 +217,42 @@ class GitHubActivity:
         activation = parse_time(state["activations"].get(key))
         published = max(filter(None, (created, activation)), default=None)
         adjective = "is now public on GitHub" if activation == published and activation else "is a new GitHub repository"
-        cls._article(state, github_article(
+        item = github_article(
             now, slug, url=url, title=f"{slug} {adjective}",
             summary=entry.get("description"), published=published,
-        ))
+        )
+        if item:
+            state["items"].setdefault(url.lower(), item)
 
-    @classmethod
-    def _events(cls, state, owner, events, now):
+    @staticmethod
+    def _events(state, owner, events, now):
         if not isinstance(events, list):
             raise FeedError("GitHub events response was not a list")
         for event in events:
             if not isinstance(event, dict) or event.get("public") is False:
                 continue
+            kind = event.get("type")
+            if kind not in ("PublicEvent", "CreateEvent"):
+                continue
             repo = event.get("repo")
             payload = event.get("payload")
             slug = repository_slug(repo.get("name"), owner) if isinstance(repo, dict) else None
-            if not slug:
-                continue
-            kind = event.get("type")
             happened = parse_time(event.get("created_at"))
-            if happened and now - LOOKBACK <= happened <= now:
-                if kind == "PublicEvent":
-                    state["activations"].setdefault(slug.lower(), happened.isoformat())
-                elif kind == "CreateEvent" and isinstance(payload, dict) and payload.get("ref_type") == "repository":
-                    state["creations"].setdefault(slug.lower(), happened.isoformat())
-            if kind != "ReleaseEvent" or not isinstance(payload, dict) or payload.get("action") != "published":
+            if not (slug and happened and now - LOOKBACK <= happened <= now):
                 continue
-            release = payload.get("release")
-            if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
-                continue
-            url = repository_url(release.get("html_url"), slug, release=True)
-            if not url:
-                continue
-            name = release.get("name") or release.get("tag_name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            cls._article(state, github_article(
-                now, slug, url=url, title=f"{slug}: {name}", summary=release.get("body"),
-                published=parse_time(release.get("published_at")) or happened, kind="release",
-            ))
+            if kind == "PublicEvent":
+                state["activations"].setdefault(slug.lower(), happened.isoformat())
+            elif isinstance(payload, dict) and payload.get("ref_type") == "repository":
+                state["creations"].setdefault(slug.lower(), happened.isoformat())
 
     @staticmethod
     def _prune(state, now):
         cutoff = now - LOOKBACK
+        state.pop("atom_etags", None)
         state["items"] = {url: item for url, item in state["items"].items()
-                          if cutoff <= parse_time(item["published_at"]) <= now}
+                          if (slug := repository_slug(item.get("github_repo")))
+                          and repository_url(item.get("url"), slug)
+                          and cutoff <= parse_time(item["published_at"]) <= now}
         for key in ("activations", "creations"):
             state[key] = {slug: published for slug, published in state.get(key, {}).items()
                           if cutoff <= parse_time(published) <= now}
@@ -378,7 +352,7 @@ class GitHubActivity:
         gaps = state.setdefault("event_gaps", {})
         # Organization repository listings share the core quota with Events.
         # During Search limits, check listings for every affected team and
-        # rotate Events. Official release feeds still run for all teams.
+        # rotate Events.
         start = state.get("event_rotation", 0)
         owners = GITHUB_OWNERS[start:] + GITHUB_OWNERS[:start]
         owners = owners[:CORE_PER_POLL - core_used]
@@ -400,7 +374,7 @@ class GitHubActivity:
                 except FeedError as error:
                     failures.append(f"{owner} events: {error}")
 
-        # A full page with no overlap can hide releases under unrelated activity.
+        # A full page with no overlap can hide new projects under other activity.
         # Defer overflow in arrival order and rotate failed reads behind it.
         with ThreadPoolExecutor(max_workers=4) as pool:
             continuation_budget = min(4, CORE_PER_POLL - core_used)
@@ -430,26 +404,6 @@ class GitHubActivity:
             raise FeedError("GitHub repository search returned an invalid result count")
         return len(page["items"]), total
 
-    def _release_articles(self, state, now):
-        fetch = self.release_feeds
-        if fetch is None:
-            from github_release_feeds import fetch_github_release_feeds
-            fetch = fetch_github_release_feeds
-        recent = sorted(state["items"].values(), key=lambda item: item["published_at"], reverse=True)
-        repos = list(dict.fromkeys(item["github_repo"] for item in recent if "/releases/tag/" not in item["url"]))
-        if repos:
-            offset = (int(now.timestamp() // 1800) * EXTRA_RELEASE_FEEDS) % len(repos)
-            repos = (repos[offset:] + repos[:offset])[:EXTRA_RELEASE_FEEDS]
-        items, failures, etags = fetch(now, repos, state["atom_etags"])
-        state["atom_etags"] = etags
-        for item in items:
-            slug = repository_slug(item.get("github_repo"))
-            url = repository_url(item.get("url"), slug, release=True) if slug else None
-            if url:
-                self._article(state, {**item, "url": url, "github_repo": slug,
-                                      "publisher": slug.split("/")[0]})
-        return list(failures)
-
     def _measure_repos(self, state, now, requests, limit):
         candidates = {item["github_repo"].lower(): item["github_repo"] for item in state["items"].values()}
         for key in state["activations"].keys() | state["creations"].keys():
@@ -476,7 +430,6 @@ class GitHubActivity:
             self._prune(state, now)
             requests = _GitHubRequests(state, now, self.open_url)
             failures, remaining_core = self._discovery(state, now, requests, backfill=backfill)
-            failures.extend(self._release_articles(state, now))
             failures.extend(self._measure_repos(state, now, requests, remaining_core))
             self._save(state)
             items = self._record_items(state, now)

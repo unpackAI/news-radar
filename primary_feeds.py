@@ -1,4 +1,4 @@
-"""Public research, ranked news, and official release feeds for the radar."""
+"""Public research, ranked news, and official announcements for the radar."""
 
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -19,11 +19,6 @@ DAILY_PAPERS = "https://huggingface.co/api/daily_papers"
 OPEN_TRENDS = "https://api.opentrends.io/api/stories/top"
 RELEASE_FEEDS = {
     "OpenAI": "https://openai.com/news/rss.xml",
-    "OpenAI Codex": "https://github.com/openai/codex/releases.atom",
-    "Claude Code": "https://github.com/anthropics/claude-code/releases.atom",
-    "Qwen Code": "https://github.com/QwenLM/qwen-code/releases.atom",
-    "vLLM": "https://github.com/vllm-project/vllm/releases.atom",
-    "llama.cpp": "https://github.com/ggml-org/llama.cpp/releases.atom",
 }
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?")
 
@@ -148,11 +143,7 @@ def parse_rss_date(value):
 
 
 def read_release_feed(publisher, feed_url, now):
-    return parse_release_feed(publisher, download(feed_url, timeout=6), now)
-
-
-def parse_release_feed(publisher, raw, now):
-    raw = raw.decode("utf-8")
+    raw = download(feed_url, timeout=6).decode("utf-8")
     if "<!DOCTYPE" in raw.upper():
         raise FeedError("Unexpected document declaration in release feed")
     feed = ElementTree.fromstring(raw)
@@ -170,11 +161,6 @@ def parse_release_feed(publisher, raw, now):
         if not url:
             url = next((link.get("href") for link in entry.findall("{*}link")
                         if link.get("rel") in (None, "alternate")), None)
-        release_version = "/releases/tag/" in (url or "")
-        if release_version and re.search(r"(?:nightly|-alpha\b|-beta\b|-rc\b)", title, re.I):
-            continue
-        if release_version and title and publisher.casefold() not in title.casefold():
-            title = f"{publisher} {title}"
         published = (parse_time(entry.findtext("{*}published"))
                      or parse_rss_date(entry.findtext("pubDate"))
                      or parse_time(entry.findtext("{*}date")))

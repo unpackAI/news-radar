@@ -140,6 +140,36 @@ class RadarRouteTests(unittest.TestCase):
                 status, result = self.get_partner_feed()
                 self.assertEqual((status, result["status"], result["items"]), (503, "unavailable", []))
 
+    def test_saved_github_version_notes_are_hidden_from_every_feed_view(self):
+        now = datetime.now(timezone.utc)
+        release_urls = [
+            "https://github.com/huggingface/lerobot/releases/tag/v0.7.1",
+            "https://github.com/openai/codex/releases/tag/rust-v0.176.0",
+            "https://www.github.com/Team/Model/Releases/latest?utm_source=radar",
+        ]
+        releases = [
+            {**article(source, f"Technical build {index}", now), "url": url}
+            for index, (source, url) in enumerate(zip(("github_activity", "releases", "upcurrent"), release_urls))
+        ]
+        repo = {**article("github_activity", "A new public AI project", now), "url": "https://github.com/QwenLM/Qwen-SVG"}
+        announcement = {
+            **article("releases", "Introducing a new model for robotics", now),
+            "url": "https://openai.com/index/new-robotics-model/", "kind": "release",
+            "related_reports": [releases[1]],
+        }
+        self.cache.write_text(json.dumps({"items": [*releases, repo, announcement], "sources": {}}))
+
+        code, dashboard = self.get("/api/feed")
+        self.assertEqual(code, 200)
+        code, partner = self.get_partner_feed()
+        self.assertEqual(code, 200)
+        expected = {repo["url"], announcement["url"]}
+        for name in ("items", "top_stories", "top_weekly_stories"):
+            self.assertEqual({item["url"] for item in dashboard[name]}, expected)
+        self.assertEqual({item["url"] for item in partner["items"]}, expected)
+        self.assertNotIn(releases[1]["url"], json.dumps(dashboard))
+        self.assertEqual(len(json.loads(self.cache.read_text())["items"]), 5)
+
     def test_returns_translations_in_input_order(self):
         items = [
             {"text": "A new model", "published_at": "2026-12-09T04:00:00+00:00"},

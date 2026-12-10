@@ -54,6 +54,13 @@ def release(name, tag, **fields):
     }
 
 
+def repository_event(name, event_type="PublicEvent", **fields):
+    return {
+        "type": event_type, "public": True, "created_at": (NOW - timedelta(minutes=22)).isoformat(),
+        "repo": {"name": name}, "payload": {"ref_type": "repository"}, **fields,
+    }
+
+
 class GitHubActivityTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -63,6 +70,7 @@ class GitHubActivityTests(unittest.TestCase):
         self.repos = [repository("QwenLM/Qwen-SVG"), repository("XiaomiMiMo/MiMo-Research")]
         self.events = {}
         self.counts = {}
+        self.creation_dates = {}
         self.search_failure = False
         self.search_primary_limit = False
         self.search_incomplete = False
@@ -80,8 +88,9 @@ class GitHubActivityTests(unittest.TestCase):
             return response(self.events.get(parts[1], []), ETag='"same"')
         if parts[0] == "repos":
             slug = "/".join(parts[1:])
+            created_at = self.creation_dates.get(slug, NOW - timedelta(days=10))
             return response(repository(slug, self.counts.get(slug, 10),
-                                       created_at=(NOW - timedelta(days=10)).isoformat()))
+                                       created_at=created_at.isoformat()))
         if self.search_primary_limit:
             headers = HTTPMessage()
             headers["X-RateLimit-Remaining"] = "0"
@@ -97,11 +106,9 @@ class GitHubActivityTests(unittest.TestCase):
                          "incomplete_results": self.search_incomplete})
 
     def adapter(self):
-        return GitHubActivity(
-            self.state, open_url=self.open, release_feeds=lambda now, repos, etags: ([], [], etags)
-        )
+        return GitHubActivity(self.state, open_url=self.open)
 
-    def test_first_poll_covers_all_teams_and_filters_repository_and_release_urls(self):
+    def test_first_poll_covers_all_teams_without_publishing_release_events(self):
         self.repos.extend([
             repository("QwenLM/a-fork", fork=True),
             repository("QwenLM/archived", archived=True),
@@ -112,22 +119,23 @@ class GitHubActivityTests(unittest.TestCase):
             release("XiaomiMiMo/MiMo-Research", "preview", prerelease=True),
             release("XiaomiMiMo/MiMo-Research", "draft", draft=True),
             release("OtherTeam/unknown", "v2"),
+            repository_event("XiaomiMiMo/older", "CreateEvent", payload={"ref_type": "tag"}),
         ]
         items = {item["url"]: item for item in self.adapter().fetch(NOW)}
         self.assertEqual(set(items), {
             "https://github.com/QwenLM/Qwen-SVG",
             "https://github.com/XiaomiMiMo/MiMo-Research",
-            "https://github.com/XiaomiMiMo/MiMo-Research/releases/tag/v1",
         })
         self.assertEqual(items["https://github.com/QwenLM/Qwen-SVG"]["github_stars"], 34)
         self.assertEqual(items["https://github.com/XiaomiMiMo/MiMo-Research"]["publisher"], "XiaomiMiMo")
         orgs = [path.split("/")[2] for path, _, _ in self.calls if path.startswith("/orgs")]
         self.assertCountEqual(orgs, GITHUB_OWNERS)
         self.assertEqual(len([path for path, _, _ in self.calls if path == "/search/repositories"]), 4)
+        self.assertFalse(any(path == "/repos/XiaomiMiMo/older" for path, _, _ in self.calls))
 
     def test_measured_gain_survives_restart_and_missing_search_does_not_refresh_star_timestamp(self):
         self.repos = []
-        self.events["QwenLM"] = [release("QwenLM/older", "v1")]
+        self.events["QwenLM"] = [repository_event("QwenLM/older")]
         first = self.adapter().fetch(NOW)[0]
         self.assertNotIn("github_stars_gained_24h", first)
         self.events = {}
@@ -167,9 +175,9 @@ class GitHubActivityTests(unittest.TestCase):
         saved_repos = json.loads(self.state.read_text())["repos"]
         self.assertNotIn("qwenlm/old", saved_repos)
 
-    def test_core_request_limit_with_a_busy_release_round(self):
+    def test_core_request_limit_with_a_busy_organization_round(self):
         self.repos = []
-        self.events["QwenLM"] = [release(f"QwenLM/repo-{i}", "v1") for i in range(20)]
+        self.events["QwenLM"] = [repository_event(f"QwenLM/repo-{i}") for i in range(20)]
         for minutes in (0, 30):
             self.adapter().fetch(NOW + timedelta(minutes=minutes))
         core = [path for path, _, _ in self.calls if path.startswith(("/orgs", "/repos"))]
@@ -177,39 +185,48 @@ class GitHubActivityTests(unittest.TestCase):
         measured = [path for path in core if path.startswith("/repos/")]
         self.assertEqual(len(set(measured)), 16)
 
-    def test_rest_release_updates_an_existing_atom_item_with_the_publication_time(self):
+    def test_restart_preserves_project_history_but_prunes_cached_release_records(self):
+        self.adapter().fetch(NOW)
+        state = json.loads(self.state.read_text())
         self.repos = []
-        slug = "QwenLM/older"
-        url = f"https://github.com/{slug}/releases/tag/v1"
-        observed = {
-            "source_id": "github_activity", "url": url, "title": "Qwen release", "summary": "",
-            "published_at": NOW.isoformat(), "publisher": "older", "kind": "release",
-            "time_basis": "observed", "is_primary": True, "github_repo": slug,
+        project = state["items"]["https://github.com/qwenlm/qwen-svg"]
+        old_releases = {
+            f"{project['url']}/releases/tag/{tag}": dict(project, kind=kind)
+            for tag, kind in (("v1", "release"), ("v2", "article"))
         }
-        adapter = GitHubActivity(self.state, open_url=self.open,
-                                 release_feeds=lambda now, repos, etags: ([observed], [], etags))
-        self.assertEqual(adapter.fetch(NOW)[0]["time_basis"], "observed")
-        published = (NOW - timedelta(minutes=15)).isoformat()
-        self.events["QwenLM"] = [release(slug, "v1", published_at=published, body="Release highlights.")]
-        item, = self.adapter().fetch(NOW + timedelta(minutes=30))
-        self.assertEqual(item["url"], url)
-        self.assertEqual(item["published_at"], published)
-        self.assertEqual(item["summary"], "Release highlights.")
-        self.assertEqual(item["kind"], "release")
-        self.assertTrue(item["is_primary"])
-        self.assertNotIn("time_basis", item)
+        state["items"].update({key.lower(): dict(item, url=key) for key, item in old_releases.items()})
+        state["atom_etags"] = {"legacy-source": '"legacy"'}
+        self.state.write_text(json.dumps(state))
+
+        items = self.adapter().fetch(NOW + timedelta(minutes=30))
+        self.assertEqual({item["url"] for item in items},
+                         {project["url"], "https://github.com/XiaomiMiMo/MiMo-Research"})
+        saved = json.loads(self.state.read_text())
+        self.assertNotIn("atom_etags", saved)
+        self.assertEqual(saved["repos"]["qwenlm/qwen-svg"]["samples"][0],
+                         [NOW.timestamp(), 34])
 
     def test_private_to_public_activation_uses_event_date_for_older_repo(self):
         self.repos = []
         published = NOW - timedelta(minutes=22)
-        self.events["XiaomiMiMo"] = [{
-            "type": "PublicEvent", "public": True, "created_at": published.isoformat(),
-            "repo": {"name": "XiaomiMiMo/from-private"}, "payload": {},
-        }]
+        self.events["XiaomiMiMo"] = [
+            repository_event("XiaomiMiMo/from-private", created_at=published.isoformat())
+        ]
         item, = self.adapter().fetch(NOW)
         self.assertEqual(item["published_at"], published.isoformat())
         self.assertIn("is now public", item["title"])
         self.assertNotIn("github_stars_gained_24h", item)
+
+    def test_create_event_finds_repository_missing_from_search(self):
+        self.repos = []
+        slug = "XiaomiMiMo/new-model"
+        published = NOW - timedelta(minutes=22)
+        self.events["XiaomiMiMo"] = [repository_event(slug, "CreateEvent")]
+        self.creation_dates[slug] = published
+        item, = self.adapter().fetch(NOW)
+        self.assertEqual(item["url"], f"https://github.com/{slug}")
+        self.assertEqual(item["published_at"], published.isoformat())
+        self.assertEqual(item["github_stars_gained_24h"], 10)
 
     def test_busy_organization_checks_another_page_during_ordinary_poll(self):
         self.repos = []
@@ -220,9 +237,9 @@ class GitHubActivityTests(unittest.TestCase):
         self.events["QwenLM"] = [
             {"id": str(1000 + i), "type": "PushEvent"} for i in range(100)
         ]
-        self.events["QwenLM", "2"] = [{"id": "999", **release("QwenLM/older", "v1")}, previous]
+        self.events["QwenLM", "2"] = [repository_event("QwenLM/older", id="999"), previous]
         item, = self.adapter().fetch(NOW + timedelta(minutes=30))
-        self.assertEqual(item["url"], "https://github.com/QwenLM/older/releases/tag/v1")
+        self.assertEqual(item["url"], "https://github.com/QwenLM/older")
         self.adapter().fetch(NOW + timedelta(minutes=60))
 
         second_page = [path for path, query, _ in self.calls if query.get("page") == ["2"]]
