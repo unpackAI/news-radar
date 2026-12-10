@@ -1,10 +1,13 @@
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from news_store import NewsStore
+from stories import group_stories
 
 
 NOW = datetime(2026, 12, 9, 8, tzinfo=timezone.utc)
@@ -28,6 +31,46 @@ class NewsStoreTests(TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.cache = Path(temp.name) / "feed.json"
+
+    def test_read_reuses_ranking_until_the_exact_retention_boundary(self):
+        oldest = article("learnprompt", "expiring-story", timedelta(days=7, seconds=-10))
+        recent = article("horizon", "current-story", timedelta(hours=1))
+        self.cache.write_text(json.dumps({"items": [oldest, recent], "sources": {}}))
+        store = NewsStore(self.cache, SOURCES, lambda *_: [])
+        boundary = NOW + timedelta(seconds=10)
+        with (patch("news_store.group_stories", wraps=group_stories) as rank,
+              patch.object(store, "_read", wraps=store._read) as read):
+            first = store.read_snapshot(NOW)
+            unchanged = store.read_snapshot(boundary)
+            self.assertEqual(rank.call_count, 1)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(unchanged["items"], first["items"])
+            self.assertEqual(unchanged["cutoff"], (boundary - timedelta(days=7)).isoformat())
+            expired = store.read_snapshot(boundary + timedelta(microseconds=1))
+        self.assertEqual([item["title"] for item in expired["items"]], ["current-story"])
+        self.assertEqual(rank.call_count, 2)
+
+    def test_read_reloads_an_atomic_replacement_with_the_same_modification_time(self):
+        first = article("learnprompt", "first", timedelta(minutes=5))
+        other = article("learnprompt", "other", timedelta(minutes=5))
+        self.cache.write_text(json.dumps({"items": [first], "sources": {}}))
+        store = NewsStore(self.cache, SOURCES, lambda *_: [])
+        self.assertEqual(store.read_snapshot(NOW)["items"][0]["title"], "first")
+        original_stat = self.cache.stat()
+        replacement = self.cache.with_name("replacement.json")
+        replacement.write_text(json.dumps({"items": [other], "sources": {}}))
+        os.utime(replacement, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+        replacement.replace(self.cache)
+        self.assertEqual(store.read_snapshot(NOW)["items"][0]["title"], "other")
+
+    def test_read_expires_daily_evidence_inside_the_same_minute(self):
+        story = article("learnprompt", "a-new-release", timedelta(hours=24, seconds=-10))
+        self.cache.write_text(json.dumps({"items": [story], "sources": {}}))
+        store = NewsStore(self.cache, SOURCES, lambda *_: [])
+        self.assertEqual(len(store.read_snapshot(NOW)["top_stories"]), 1)
+        expired = store.read_snapshot(NOW + timedelta(seconds=11))
+        self.assertEqual(expired["top_stories"], [])
+        self.assertEqual(len(expired["top_weekly_stories"]), 1)
 
     def test_refresh_deletes_old_news_and_resorts_each_source(self):
         first = {

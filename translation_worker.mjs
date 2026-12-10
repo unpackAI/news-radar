@@ -5,10 +5,17 @@ import { pathToFileURL } from 'node:url';
 const [modelDirectory, runtimeDirectory] = process.argv.slice(2);
 const { BatchTranslator, TranslatorBacking } = await import(pathToFileURL(join(runtimeDirectory, 'translator.js')));
 const options = { batchSize: 64, cacheSize: 0, workers: 1 };
-const registry = [
-  { from: 'en', to: 'zh' }, { from: 'zh', to: 'en' },
-  { from: 'en', to: 'ru' }, { from: 'ru', to: 'en' },
-];
+
+let input = '';
+for await (const chunk of process.stdin.setEncoding('utf8')) {
+  input += chunk;
+}
+const { source, target, texts, modelPairs } = JSON.parse(input);
+// A running Radar may still send requests from the previous Python worker client.
+const pairs = modelPairs ?? (source === 'en' || target === 'en'
+  ? [[source, target]]
+  : [[source, 'en'], ['en', target]]);
+const registry = pairs.map(([from, to]) => ({ from, to }));
 
 class LocalModels extends TranslatorBacking {
   async loadModelRegistry() {
@@ -31,11 +38,6 @@ class LocalModels extends TranslatorBacking {
   }
 }
 
-let input = '';
-for await (const chunk of process.stdin.setEncoding('utf8')) {
-  input += chunk;
-}
-const { source, target, texts } = JSON.parse(input);
 const translator = new BatchTranslator(options, new LocalModels(options));
 try {
   const results = await Promise.all(texts.map(async (text) => {

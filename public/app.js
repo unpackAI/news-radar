@@ -1,10 +1,25 @@
 "use strict";
 
 const pageSize = 40;
+const initialStoryCount = 12;
 const translationBatchSize = 20;
+const translationCacheLimit = 512;
+const feedPath = "/api/feed?compact=1";
 const feedPollInterval = 30_000;
 const activeFeedPollInterval = 2_000;
 const feedRequestTimeout = 15_000;
+const languageChoices = [
+  ["en", "gb", "English"],
+  ["zh", "cn", "简体中文"],
+  ["ru", "ru", "Русский"],
+  ["es", "es", "Español"],
+  ["fr", "fr", "Français"],
+  ["de", "de", "Deutsch"],
+  ["ar", "sa", "العربية"],
+  ["hi", "in", "हिन्दी"],
+  ["bn", "bd", "বাংলা"],
+  ["pt", "br", "Português"],
+];
 const storyContainer = document.querySelector("#stories");
 const storyTemplate = document.querySelector("#article-template");
 const sourceList = document.querySelector("#sources");
@@ -18,7 +33,11 @@ const statusLine = document.querySelector("#feed-status");
 const translationStatus = document.querySelector("#translation-status");
 const refreshButton = document.querySelector("#refresh");
 const refreshTime = document.querySelector("#refresh-time");
-const languageSelect = document.querySelector("#language-select");
+const languageSwitcher = document.querySelector("#language-switcher");
+const languageTrigger = document.querySelector("#language-trigger");
+const languageList = document.querySelector("#language-list");
+const languageName = document.querySelector("#language-name");
+const languageFlag = languageTrigger.querySelector("img");
 const showMore = document.querySelector("#show-more");
 
 let language = resolveLanguage();
@@ -40,6 +59,7 @@ let feedRequest = null;
 let feedPollTimer;
 let snapshotTag = null;
 let storiesSignature = null;
+let initialStoryFrame = 0;
 
 const translationCache = new Map();
 const translationQueue = new Map();
@@ -68,7 +88,7 @@ function element(tag, className, text) {
 
 function countLabel(count, forms) {
   const word = forms[formats.plural.select(count)] ?? forms.other;
-  return `${formats.number.format(count)}${language === "zh" ? "" : " "}${word}`;
+  return `${formats.number.format(count)}${ui.countSeparator}${word}`;
 }
 
 function sourceLabel(source) {
@@ -199,6 +219,7 @@ async function translateQueued() {
           return;
         }
         requestCache.set(text, translated);
+        if (requestCache.size > translationCacheLimit) requestCache.delete(requestCache.keys().next().value);
         for (const node of nodes) node.textContent = translated;
       });
     }
@@ -311,6 +332,8 @@ function renderStories(append = false, visibleCount = pageSize) {
   const selection = selectedStories();
   const fragment = document.createDocumentFragment();
   if (!append) {
+    cancelAnimationFrame(initialStoryFrame);
+    initialStoryFrame = 0;
     resetTranslationQueue();
     displayedCount = 0;
     storyContainer.replaceChildren();
@@ -351,6 +374,21 @@ function renderStories(append = false, visibleCount = pageSize) {
   return firstNewStory;
 }
 
+function renderInitialStories() {
+  renderStories(false, initialStoryCount);
+  const remaining = Math.min(pageSize, selectedStories().length) - displayedCount;
+  if (remaining <= 0) return;
+
+  showMore.hidden = true;
+  // Let the first stories paint before building the rest of the first page.
+  initialStoryFrame = requestAnimationFrame(() => {
+    initialStoryFrame = requestAnimationFrame(() => {
+      initialStoryFrame = 0;
+      renderStories(true, remaining);
+    });
+  });
+}
+
 function showFeedState() {
   const busy = refreshing || requestingRefresh;
   const hasStories = storiesByView.latest.length > 0;
@@ -389,9 +427,16 @@ function validStories(items) {
     && Array.isArray(item.source_ids));
 }
 
-function rankedStories(items) {
+function rankedStories(items, latest = []) {
   if (!Array.isArray(items)) return [];
-  return validStories(items).map((item, index) => ({ ...item, rank: index + 1 }));
+  const expanded = items.map(entry => {
+    if (!Array.isArray(entry)) return entry;
+    const [index, rankScore] = entry;
+    if (entry.length !== 2 || !Number.isInteger(index) || index < 0 || index >= latest.length
+        || !Number.isFinite(rankScore) || !latest[index]) return null;
+    return { ...latest[index], rank_score: rankScore };
+  });
+  return validStories(expanded).map((item, index) => ({ ...item, rank: index + 1 }));
 }
 
 function showUnavailableSnapshot(cutoff, sourcesChanged) {
@@ -414,6 +459,8 @@ function showUnavailableSnapshot(cutoff, sourcesChanged) {
   if (hasFeed) {
     if (storiesExpired) renderStories(false, Math.max(pageSize, displayedCount));
   } else {
+    cancelAnimationFrame(initialStoryFrame);
+    initialStoryFrame = 0;
     storyContainer.replaceChildren();
     if (hadFeed) {
       resetTranslationQueue();
@@ -447,8 +494,8 @@ function showSnapshot(payload) {
 
   const nextStories = {
     latest: validStories(payload.items),
-    top: rankedStories(payload.top_stories),
-    weekly: rankedStories(payload.top_weekly_stories),
+    top: rankedStories(payload.top_stories, payload.items),
+    weekly: rankedStories(payload.top_weekly_stories, payload.items),
   };
   const signature = JSON.stringify(nextStories, (field, value) => field === "rank_score" ? undefined : value);
   const storiesChanged = signature !== storiesSignature;
@@ -466,11 +513,12 @@ function showSnapshot(payload) {
   if (filterMissing) sourceFilter = "all";
   const viewMissing = viewOptions.some(option => option.dataset.view === view && option.disabled);
   if (viewMissing) setView("latest");
+  const firstSnapshot = !hasFeed;
   hasFeed = true;
   if (storiesChanged || sourcesChanged) showSources();
   if (storiesChanged || filterMissing || viewMissing) {
-    if (storiesChanged) translationCache.clear();
-    renderStories(false, Math.max(pageSize, displayedCount));
+    if (firstSnapshot) renderInitialStories();
+    else renderStories(false, Math.max(pageSize, displayedCount));
   }
 }
 
@@ -485,7 +533,7 @@ async function readSnapshot() {
   try {
     const headers = { Accept: "application/json" };
     if (snapshotTag) headers["If-None-Match"] = snapshotTag;
-    const response = await fetch("/api/feed", { cache: "no-store", headers, signal: AbortSignal.timeout(feedRequestTimeout) });
+    const response = await fetch(feedPath, { cache: "no-store", headers, signal: AbortSignal.timeout(feedRequestTimeout) });
     if (response.status === 304 && snapshotTag) return;
     if (!response.ok && response.status !== 503) throw new Error("Feed request failed");
     const payload = await response.json();
@@ -540,12 +588,48 @@ function setView(next) {
   feedHeading.textContent = ui.views[view].heading;
 }
 
+function buildLanguageMenu() {
+  for (const [code, flag, name] of languageChoices) {
+    const option = element("button", "language-option");
+    option.type = "button";
+    option.tabIndex = -1;
+    option.dataset.language = code;
+    option.setAttribute("role", "option");
+    const picture = element("img", "locale-flag");
+    picture.src = `/assets/flags/${flag}.svg`;
+    picture.alt = "";
+    picture.loading = "lazy";
+    picture.width = 20;
+    picture.height = 15;
+    const nativeName = element("bdi", "", name);
+    nativeName.lang = locales[code].tag;
+    option.append(picture, nativeName);
+    languageList.append(option);
+  }
+}
+
+function toggleLanguageMenu(open, focusTrigger = false) {
+  languageList.hidden = !open;
+  languageTrigger.setAttribute("aria-expanded", String(open));
+  if (open) languageList.querySelector('[aria-selected="true"]').focus();
+  else if (focusTrigger) languageTrigger.focus();
+}
+
 function applyLanguage() {
   ui = locales[language];
   formats = localeFormats(ui.tag);
   document.documentElement.lang = ui.tag;
+  document.documentElement.dir = ui.dir;
   document.title = `${ui.title} · unpackAI`;
-  languageSelect.value = language;
+  const [, flag, name] = languageChoices.find(([code]) => code === language);
+  languageTrigger.setAttribute("aria-label", `${ui.language}: ${name}`);
+  languageList.setAttribute("aria-label", ui.language);
+  languageName.textContent = name;
+  languageName.lang = ui.tag;
+  languageFlag.src = `/assets/flags/${flag}.svg`;
+  for (const option of languageList.children) {
+    option.setAttribute("aria-selected", String(option.dataset.language === language));
+  }
 
   for (const label of document.querySelectorAll("[data-label]")) label.textContent = ui[label.dataset.label];
   sourceList.setAttribute("aria-label", ui.filter);
@@ -581,10 +665,50 @@ sourceList.addEventListener("click", event => {
   if (button) filterBySource(button.dataset.source);
 });
 sourceSelect.addEventListener("change", () => filterBySource(sourceSelect.value));
-languageSelect.addEventListener("change", () => {
-  language = languageSelect.value;
-  rememberLanguage(language);
-  applyLanguage();
+languageTrigger.addEventListener("click", () => toggleLanguageMenu(languageList.hidden));
+languageTrigger.addEventListener("keydown", event => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    toggleLanguageMenu(true);
+  }
+});
+languageList.addEventListener("click", event => {
+  const option = event.target.closest("button[data-language]");
+  if (!option) return;
+  const next = option.dataset.language;
+  rememberLanguage(next);
+  if (next !== language) {
+    language = next;
+    applyLanguage();
+  }
+  toggleLanguageMenu(false, true);
+});
+languageList.addEventListener("keydown", event => {
+  const options = [...languageList.children];
+  const current = options.indexOf(document.activeElement);
+  let next;
+  switch (event.key) {
+    case "ArrowDown": next = (current + 1) % options.length; break;
+    case "ArrowUp": next = (current - 1 + options.length) % options.length; break;
+    case "Home": next = 0; break;
+    case "End": next = options.length - 1; break;
+    case "Escape":
+      event.preventDefault();
+      toggleLanguageMenu(false, true);
+      return;
+    case "Tab":
+      toggleLanguageMenu(false, true);
+      return;
+    default: return;
+  }
+  event.preventDefault();
+  options[next].focus();
+});
+languageSwitcher.addEventListener("focusout", event => {
+  if (!languageSwitcher.contains(event.relatedTarget)) toggleLanguageMenu(false);
+});
+document.addEventListener("pointerdown", event => {
+  if (!languageList.hidden && !languageSwitcher.contains(event.target)) toggleLanguageMenu(false);
 });
 
 for (const option of viewOptions) {
@@ -605,5 +729,6 @@ document.addEventListener("visibilitychange", () => {
   clearTimeout(feedPollTimer);
   if (!document.hidden && scheduledSnapshots && !requestingRefresh) void loadFeed();
 });
+buildLanguageMenu();
 applyLanguage();
 void loadFeed();

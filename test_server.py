@@ -1,6 +1,7 @@
 """Exercise the feed and translation routes through the loopback HTTP server."""
 
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -54,6 +55,37 @@ class RadarRouteTests(unittest.TestCase):
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def test_static_assets_are_cached_and_app_files_revalidate_after_same_second_updates(self):
+        public = self.cache.parent / "public"
+        assets = public / "assets"
+        assets.mkdir(parents=True)
+        (assets / "logo.svg").write_text("<svg/>")
+        script = public / "app.js"
+        script.write_text("initial script")
+        original = script.stat()
+
+        def request(path, method="GET", **headers):
+            with self.subTest(path=path, method=method):
+                connection = HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+                try:
+                    connection.request(method, path, headers=headers)
+                    response = connection.getresponse()
+                    return response.status, response.getheader("Cache-Control"), response.getheader("ETag"), response.read()
+                finally:
+                    connection.close()
+
+        with patch.object(server, "ROOT", self.cache.parent):
+            self.assertEqual(request("/assets/logo.svg", "HEAD")[:2], (200, "public, max-age=3600"))
+            old = request("/app.js")
+            self.assertEqual(old[:2], (200, "no-cache"))
+            self.assertTrue(old[2])
+            self.assertEqual(request("/app.js", **{"If-None-Match": old[2]})[0], 304)
+            script.write_text("updated script")
+            os.utime(script, ns=(original.st_atime_ns, original.st_mtime_ns))
+            updated = request("/app.js", **{"If-None-Match": old[2]})
+        self.assertEqual((updated[0], updated[3]), (200, b"updated script"))
+        self.assertNotEqual(updated[2], old[2])
 
     def test_dashboard_reads_saved_news_without_initiating_refresh(self):
         with patch.object(server.NewsStore, "refresh", return_value={"items": []}) as refresh:
@@ -129,7 +161,7 @@ class RadarRouteTests(unittest.TestCase):
 
     def test_rejects_unsupported_languages_and_oversized_batches(self):
         with patch.object(server, "translate_items") as translate:
-            self.assertEqual(self.post({"language": "de", "items": []})[0], 400)
+            self.assertEqual(self.post({"language": "it", "items": []})[0], 400)
             self.assertEqual(self.post({"language": "en", "items": [{}] * 101})[0], 400)
             oversized = {"Content-Length": str(server.MAX_TRANSLATION_BODY + 1)}
             self.assertEqual(self.post(None, **oversized)[0], 413)
@@ -185,6 +217,38 @@ class ScheduledRefreshTests(unittest.TestCase):
                 return code, snapshot
             sleep(0.02)
         self.fail(f"The background refresh did not finish with status {state}.")
+
+    def test_dashboard_etag_does_not_hide_the_last_story_expiring_inside_a_minute(self):
+        class Clock(datetime):
+            sample = datetime(2026, 12, 10, 10, 0, 10, tzinfo=timezone.utc)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.sample
+
+        row = article("one", "last-story", Clock.sample - timedelta(days=7))
+        self.cache.write_text(json.dumps({"items": [row], "sources": {}}))
+        self.serve(lambda *_: [], None)
+        with patch.object(server, "datetime", Clock):
+            status, payload, etag = self.request("/api/feed")
+            self.assertEqual((status, len(payload["items"])), (200, 1))
+            Clock.sample += timedelta(microseconds=1)
+            status, payload, new_etag = self.request("/api/feed", **{"If-None-Match": etag})
+        self.assertEqual(status, 503)
+        self.assertEqual((payload["items"], new_etag), ([], None))
+
+    def test_compact_dashboard_has_its_own_etag_and_preserves_regular_dashboard_shape(self):
+        self.seed_cache()
+        self.serve(lambda *_: [], None)
+        status, regular, regular_etag = self.request("/api/feed")
+        self.assertEqual(status, 200)
+        self.assertIsInstance(regular["top_stories"][0], dict)
+        status, compact, compact_etag = self.request("/api/feed?compact=1", **{"If-None-Match": regular_etag})
+        self.assertEqual(status, 200)
+        index, score = compact["top_stories"][0]
+        self.assertEqual({**compact["items"][index], "rank_score": score}, regular["top_stories"][0])
+        self.assertNotEqual(compact_etag, regular_etag)
+        self.assertEqual(self.request("/api/feed?compact=1", **{"If-None-Match": compact_etag})[0], 304)
 
     def test_https_proxy_routes_keep_public_origin_and_loopback_access(self):
         self.seed_cache()

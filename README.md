@@ -8,13 +8,13 @@ unpackAI News Radar brings together lab announcements, software releases, resear
 
 [**Open the live Radar**](https://news.unpackai.org/) · [Try the JSON feed](https://news.unpackai.org/api/v1/feed) · [See where stories come from](#where-the-stories-come-from)
 
-[![The live Radar showing ranked headlines, publisher links, and language controls](docs/media/radar_dashboard.webp)](https://news.unpackai.org/)
+[![The live Radar with its ten-language flag menu open and Connect App beside the news feed](docs/media/radar_dashboard.webp)](https://news.unpackai.org/)
 
 ## Follow the signal
 
 - **Latest** is the chronological feed. **Top stories (24h)** is the daily shortlist. **Top Weekly News** is the seven-day view.
-- Discover coverage across English, Simplified Chinese, and Russian. The dashboard can translate visible headlines and summaries locally on the server, while every article link leads back to its publisher.
-- Build a newsletter, bot, or dashboard with the same story snapshot through a [versioned JSON feed](docs/feed_api.md).
+- Choose English, Simplified Chinese, Russian, Spanish, French, German, Arabic, Hindi, Bengali, or Portuguese. The dashboard translates visible headlines, summaries, and related report titles on the server. Story links open the original publications.
+- Select **Connect App** beside the feed to get the [API guide](docs/feed_api.md) for newsletters, bots, and dashboards.
 
 ## How the Radar works
 
@@ -29,6 +29,8 @@ flowchart TB
 ```
 
 The Radar checks its sources in parallel at startup and waits five minutes after each check before starting the next one. It groups related articles, favors firsthand links when choosing a representative story, and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency.
+
+The dashboard shares article data across ranked views to keep downloads small. It shows the first stories as soon as the snapshot arrives and reuses completed translations as you browse.
 
 ### When a source goes quiet
 
@@ -66,6 +68,10 @@ curl -fsS https://news.unpackai.org/api/v1/feed
 
 Each entry includes an article ID, headline, original link, publisher, timestamp, and source IDs. Use the article ID to recognize repeat deliveries. The [feed contract](docs/feed_api.md) covers response fields, source attribution, and what to do when coverage is delayed.
 
+The footer links to the [feed usage policy](docs/third_party.md#feed-data) and credits Upcurrent under CC BY 4.0.
+
+[![The live Radar footer with the Usage policy link and Upcurrent credit under CC BY 4.0](docs/media/radar_footer.webp)](https://news.unpackai.org/)
+
 ## Run it locally
 
 Use Python 3.11 or newer and an internet connection. The dashboard is served directly from `public/`.
@@ -78,6 +84,6 @@ python3 server.py
 
 Open [localhost:8801](http://127.0.0.1:8801/). On the first run, stories appear as the initial check finishes.
 
-For the NewsNow adapter, run `docker compose -f newsnow_compose.yml up -d` with Docker Compose. For headline and summary translation, install Node.js 22 or newer and npm, then run `python3 install_translation_models.py`. This downloads the translation engine and Mozilla model packs to the ignored `.local/` folder.
+For the NewsNow adapter, run `docker compose -f newsnow_compose.yml up -d` with Docker Compose. For story translation, install Node.js 22 or newer and npm, then run `python3 install_translation_models.py`. This downloads the Bergamot engine and Mozilla model packs for the ten supported languages to the ignored `.local/` folder. The server runs translations locally and can translate via English.
 
 Run the tests with `python3 -B -m unittest discover`. See [Contributing](CONTRIBUTING.md) for adapter changes and [third-party notices](docs/third_party.md) for bundled assets and dependencies.
