@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from event_coverage import product_plan_key
 
@@ -87,7 +87,8 @@ PRIMARY_HOSTS = {
     "blog.google", "deepmind.google", "api-docs.deepseek.com", "qwen.ai", "kimi.com",
 }
 GITHUB_STAR_FRESHNESS = timedelta(hours=2)
-GITHUB_REPOSITORY_PATH = re.compile(r"/([a-z0-9-]+/[a-z0-9_.-]+)(?:/releases/tag/.+)?", re.I | re.ASCII)
+GITHUB_REPOSITORY_PATH = re.compile(r"/([a-z0-9-]+/[a-z0-9_.-]+)", re.I | re.ASCII)
+GITHUB_RELEASE_PATH = re.compile(r"/[^/]+/[^/]+/releases(?:/|\.atom$|$)", re.I | re.ASCII)
 GITHUB_STAR_SOURCES = {"github_activity", "upcurrent"}
 GITHUB_STAR_GAINS = ("github_stars_gained_24h", "github_stars_gained_7d")
 GITHUB_STAR_FIELDS = {"github_repo", "github_stars", "github_stars_checked_at", *GITHUB_STAR_GAINS}
@@ -404,6 +405,12 @@ def github_repository(url):
     return match.group(1).casefold() if match else None
 
 
+def github_release_page(url):
+    if not url or not url.startswith("https://github.com/"):
+        return False
+    return GITHUB_RELEASE_PATH.match(unquote(urlsplit(url).path)) is not None
+
+
 def collect_github_stars(records, now):
     observations = {}
     earliest = now - GITHUB_STAR_FRESHNESS
@@ -446,6 +453,9 @@ def score_story(evidence, now, window, github_gain=0):
 
 
 def group_stories(records, source_order, now, weekly_window):
+    # Keep project launches and editorial coverage, including cached ones, while
+    # excluding technical release pages before they contribute to counts or rank.
+    records = {key: item for key, item in records.items() if not github_release_page(key[1])}
     by_url = defaultdict(list)
     original_items = defaultdict(list)
     links = defaultdict(set)
@@ -454,11 +464,13 @@ def group_stories(records, source_order, now, weekly_window):
         by_url[key].append(item)
         original_items[key].append(item)
         for evidence in item.get("related_reports", ()):
+            ref = canonical_url(evidence["url"])
+            if github_release_page(ref):
+                continue
             related = {**evidence, "source_id": source}
             if item.get("kind") == "digest":
                 context[key].append(related)
                 continue
-            ref = canonical_url(related["url"])
             by_url[ref].append(related)
             links[key].add(ref)
             links[ref].add(key)

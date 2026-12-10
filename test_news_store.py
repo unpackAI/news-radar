@@ -502,35 +502,34 @@ class NewsStoreTests(TestCase):
         self.assertNotIn("cutoff", self.cache.read_text())
 
     def test_github_growth_ranks_each_period_independently_of_total_stars(self):
-        def release(repo, title, stars, day, week):
+        def project(repo, title, stars, day, week):
             return {
                 **article("github_activity", repo, timedelta(hours=1)),
-                "title": title, "url": f"https://github.com/example/{repo}/releases/tag/v1",
+                "title": title, "url": f"https://github.com/example/{repo}",
                 "is_primary": True, "kind": "article", "github_repo": f"example/{repo}",
                 "github_stars": stars, "github_stars_checked_at": NOW.isoformat(),
                 "github_stars_gained_24h": day, "github_stars_gained_7d": week,
             }
 
         items = [
-            release("mature", "Established parsing library", 90000, 0, 0),
-            release("today", "Dataset explorer", 300, 300, 300),
-            release("this-week", "Inference toolkit", 1000, 40, 600),
+            project("mature", "Established parsing library", 90000, 0, 0),
+            project("today", "Dataset explorer", 300, 300, 300),
+            project("this-week", "Inference toolkit", 1000, 40, 600),
         ]
-        result = NewsStore(self.cache, {"github_activity": "GitHub Releases"},
+        result = NewsStore(self.cache, {"github_activity": "GitHub Projects"},
                            lambda *_args, **_kwargs: items).refresh(NOW)
         self.assertEqual([item["title"] for item in result["top_stories"]],
                          ["Dataset explorer", "Inference toolkit", "Established parsing library"])
         self.assertEqual([item["title"] for item in result["top_weekly_stories"]],
                          ["Inference toolkit", "Dataset explorer", "Established parsing library"])
 
-    def test_github_growth_follows_grouped_release_without_overriding_corroboration(self):
-        sources = {"github_activity": "GitHub Releases", "upcurrent": "Upcurrent", "horizon": "Horizon"}
+    def test_github_growth_follows_grouped_project_without_overriding_corroboration(self):
+        sources = {"github_activity": "GitHub Projects", "upcurrent": "Upcurrent", "horizon": "Horizon"}
         age = timedelta(hours=1)
         repo_url = "https://github.com/Team/New-Toolkit"
-        release_url = repo_url + "/releases/tag/v1"
         table = {
             "github_activity": [{
-                **article("github_activity", "Unicode toolkit", age), "url": release_url,
+                **article("github_activity", "Unicode toolkit", age), "url": repo_url,
                 "kind": "article", "is_primary": True,
             }],
             "upcurrent": [{
@@ -540,7 +539,7 @@ class NewsStoreTests(TestCase):
                 "github_stars_checked_at": NOW.isoformat(),
             }],
             "horizon": [{
-                **article("horizon", "Unicode toolkit", age), "url": release_url + "?utm_source=horizon",
+                **article("horizon", "Unicode toolkit", age), "url": repo_url + "?utm_source=horizon",
             }, {
                 **article("horizon", "Computer vision paper", age),
                 "url": "https://openai.com/vision", "related_reports": [{
@@ -555,23 +554,23 @@ class NewsStoreTests(TestCase):
         self.assertEqual([item["title"] for item in weekly], ["Computer vision paper", "Unicode toolkit"])
         self.assertEqual(daily[1]["rank_score"], 8.917)
         self.assertEqual(weekly[1]["rank_score"], 6.988)
-        self.assertEqual(daily[1]["url"], release_url)
-        self.assertEqual(daily[1]["reports"][0]["source_ids"], ["github_activity", "horizon"])
+        self.assertEqual(daily[1]["url"], repo_url)
+        self.assertEqual(daily[1]["reports"][0]["source_ids"], ["github_activity", "upcurrent", "horizon"])
         self.assertEqual(daily[1]["github_stars_gained_24h"], 5000)
         self.assertNotIn("github_stars_gained_7d", daily[1])
 
     def test_github_growth_survives_another_preferred_report_and_newer_total(self):
-        release_url = "https://github.com/team/agent-sdk/releases/tag/v1"
+        repo_url = "https://github.com/team/agent-sdk"
         launch_url = "https://openai.com/index/agent-sdk/"
         measured_at = (NOW - timedelta(minutes=20)).isoformat()
-        release = {
+        project = {
             **article("github_activity", "Agent SDK enters general availability", timedelta(minutes=40)),
-            "url": release_url, "kind": "article", "is_primary": True,
+            "url": repo_url, "kind": "article", "is_primary": True,
             "github_repo": "team/agent-sdk", "github_stars": 5000,
             "github_stars_checked_at": measured_at, "github_stars_gained_24h": 800, "github_stars_gained_7d": 1600,
         }
         table = {
-            "github_activity": [release],
+            "github_activity": [project],
             "upcurrent": [{
                 **article("upcurrent", "Agent SDK", timedelta(minutes=10)),
                 "url": "https://github.com/team/agent-sdk", "kind": "trend", "time_basis": "observed",
@@ -579,15 +578,15 @@ class NewsStoreTests(TestCase):
             }],
             "horizon": [{
                 **article("horizon", "Agent SDK is now generally available", timedelta(minutes=30)),
-                "url": launch_url, "is_primary": True, "related_reports": [release],
+                "url": launch_url, "is_primary": True, "related_reports": [project],
             }],
         }
-        sources = {"github_activity": "GitHub Releases", "upcurrent": "Upcurrent", "horizon": "Horizon"}
+        sources = {"github_activity": "GitHub Projects", "upcurrent": "Upcurrent", "horizon": "Horizon"}
         result = NewsStore(self.cache, sources, lambda source, *_args, **_kwargs: table[source]).refresh(NOW)
         self.assertEqual(len(result["top_stories"]), 1)
         story = result["top_stories"][0]
         self.assertEqual(story["url"], launch_url)
-        self.assertEqual({report["url"] for report in story["reports"]}, {launch_url, release_url})
+        self.assertEqual({report["url"] for report in story["reports"]}, {launch_url, repo_url})
         self.assertEqual(story["github_stars"], 5000)
         self.assertEqual(story["github_stars_gained_24h"], 800)
         self.assertEqual(story["github_stars_gained_7d"], 1600)

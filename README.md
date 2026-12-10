@@ -4,7 +4,7 @@
 
 **See what moved in AI, then go straight to the source.**
 
-unpackAI News Radar brings together lab announcements, software releases, research papers, and stories found by independent news trackers. When several outlets cover the same event, the Radar groups their coverage so you can scan the story once and follow the original reporting.
+unpackAI News Radar brings together lab announcements, new projects, research papers, and stories found by independent news trackers. When several outlets cover the same event, the Radar groups their coverage so you can scan the story once and follow the original reporting.
 
 [**Open the live Radar**](https://news.unpackai.org/) · [Try the JSON feed](https://news.unpackai.org/api/v1/feed) · [See where stories come from](#where-the-stories-come-from)
 
@@ -20,9 +20,9 @@ unpackAI News Radar brings together lab announcements, software releases, resear
 
 ```mermaid
 flowchart TB
-    Official["Official releases and papers"] --> Collect["Scheduled feed adapters"]
+    Official["Official announcements and papers"] --> Collect["Scheduled feed adapters"]
     Discovery["News trackers and publishers"] --> Collect
-    GitHub["GitHub repositories, releases, and star counts"] --> Collect
+    GitHub["New GitHub projects and star counts"] --> Collect
     Collect --> Merge["Group coverage and keep original links"]
     Merge --> Store[("Publish a seven-day snapshot")]
     Store --> JSON["JSON feed for apps and bots"]
@@ -40,7 +40,9 @@ The Radar groups related articles using original links and details that identify
 
 ### GitHub Projects
 
-Select **GitHub Projects** to see releases and new repositories from [16 watched AI teams](github_activity.py), including [Xiaomi MiMo](https://github.com/XiaomiMiMo). Each check uses [repository search](https://docs.github.com/en/rest/search/search#search-repositories), [public organization events](https://docs.github.com/en/rest/activity/events#list-public-organization-events), and [direct release feeds](github_release_feeds.py) for key projects. GitHub can publish organization events after the corresponding release appears. When Search is unavailable, the Radar checks [the organizations’ repository lists](https://docs.github.com/en/rest/repos/repos#list-organization-repositories), keeps checking direct release feeds for every team, and rotates broader event checks to stay within GitHub’s quota.
+Select **GitHub Projects** to see new repositories and projects that have just become public from [16 watched AI teams](github_activity.py), including [Xiaomi MiMo](https://github.com/XiaomiMiMo). The server uses [repository search](https://docs.github.com/en/rest/search/search#search-repositories) and [public organization events](https://docs.github.com/en/rest/activity/events#list-public-organization-events). When Search is unavailable, the Radar checks [the organizations’ repository lists](https://docs.github.com/en/rest/repos/repos#list-organization-repositories) and rotates event checks to stay within GitHub’s quota.
+
+The news feed includes official model and product announcements. It omits technical GitHub release pages from the dashboard and API.
 
 The Radar saves star counts on disk. Measured changes over 24 hours or seven days give a project a bounded boost in the matching ranking. The daily view can also use measured growth from [Upcurrent](https://upcurrent.dev/data.html).
 
@@ -61,12 +63,12 @@ flowchart TB
 
 ## Where the stories come from
 
-Official release feeds and research listings provide firsthand material. Independent trackers and newsrooms broaden discovery. Open a story to read the underlying article, release notes, or paper.
+Official announcements and research listings provide firsthand material. Independent trackers and newsrooms broaden discovery. Open a story to read the underlying article, project, or paper.
 
 | Feed | What it contributes |
 | --- | --- |
-| **Official releases** | Firsthand updates from [OpenAI News](https://openai.com/news/) and the official release feeds for [Codex](https://github.com/openai/codex/releases), [Claude Code](https://github.com/anthropics/claude-code/releases), [Qwen Code](https://github.com/QwenLM/qwen-code/releases), [vLLM](https://github.com/vllm-project/vllm/releases), and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). |
-| [**GitHub Projects**](github_activity.py) | New public repositories and published release notes from watched teams, with star growth when measured. |
+| **Official releases** | Firsthand announcements from [OpenAI News](https://openai.com/news/). |
+| [**GitHub Projects**](github_activity.py) | New public repositories from watched teams, with star growth when measured. |
 | [**Hugging Face Daily Papers**](https://huggingface.co/papers) | A research discovery feed with links to the original arXiv papers. |
 | [**LearnPrompt AI News Radar**](https://github.com/LearnPrompt/ai-news-radar), [**Horizon**](https://github.com/thysrael/Horizon), [**AIHOT**](https://aihot.news/agent) | Independent AI news discovery and links to the underlying stories. |
 | [**OpenTrends**](https://opentrends.io/), [**Upcurrent**](https://upcurrent.dev/) | Trending stories, projects, and research. The feed includes [Upcurrent credit under CC BY 4.0](https://upcurrent.dev/terms/). |
