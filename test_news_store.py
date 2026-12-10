@@ -1,0 +1,275 @@
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from news_store import NewsStore
+
+
+NOW = datetime(2026, 12, 9, 8, tzinfo=timezone.utc)
+SOURCES = {"learnprompt": "LearnPrompt", "horizon": "Horizon", "aihot": "AIHOT"}
+
+
+def article(source, slug, age, *, query="", precision="minute"):
+    return {
+        "source_id": source,
+        "url": f"https://example.com/{slug}{query}",
+        "title": slug,
+        "summary": "",
+        "publisher": "Example",
+        "published_at": (NOW - age).isoformat(),
+        "time_precision": precision,
+    }
+
+
+class NewsStoreTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cache = Path(temp.name) / "feed.json"
+
+    def test_refresh_deletes_old_news_and_resorts_each_source(self):
+        first = {
+            "learnprompt": [article("learnprompt", "about_to_expire", timedelta(days=6, hours=23))],
+            "horizon": [article("horizon", "middle", timedelta(hours=3))],
+            "aihot": [],
+        }
+        store = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: first[source])
+        store.refresh(NOW)
+
+        def next_fetch(source, now, *, backfill):
+            self.assertFalse(backfill)
+            if source == "learnprompt":
+                raise TimeoutError("upstream timed out")
+            if source == "aihot":
+                return [
+                    article(source, "expired", timedelta(days=9)),
+                    article(source, "fresh", -timedelta(hours=1)),
+                ]
+            return []
+
+        store = NewsStore(self.cache, SOURCES, next_fetch)
+        result = store.refresh(NOW + timedelta(hours=2))
+        self.assertEqual([item["title"] for item in result["items"]], ["fresh", "middle"])
+        self.assertEqual(result["sources"][0]["status"], "error")
+        self.assertEqual(result["sources"][0]["last_success"], NOW.isoformat())
+        persisted = json.loads(self.cache.read_text())
+        self.assertEqual({item["title"] for item in persisted["items"]}, {"fresh", "middle"})
+
+    def test_malformed_adapter_output_preserves_other_sources_and_last_usable_times(self):
+        earlier_articles = {source: [article(source, source, timedelta(hours=1))] for source in SOURCES}
+        store = NewsStore(self.cache, SOURCES, lambda source, *args, **kwargs: earlier_articles[source])
+        store.refresh(NOW)
+
+        later = NOW + timedelta(hours=1)
+        incoming = {"learnprompt": [{"source_id": "learnprompt"}], "horizon": [],
+                    "aihot": [article("aihot", "new", timedelta(minutes=5))]}
+        store.fetch = lambda source, *args, **kwargs: incoming[source]
+        snapshot = store.refresh(later)
+        states = {source["id"]: source for source in snapshot["sources"]}
+
+        self.assertEqual(snapshot["status"], "partial")
+        self.assertEqual({item["title"] for item in snapshot["items"]}, {*SOURCES, "new"})
+        self.assertEqual(states["learnprompt"]["status"], "error")
+        self.assertEqual(states["learnprompt"]["last_usable"], NOW.isoformat())
+        self.assertEqual(states["horizon"]["last_success"], later.isoformat())
+        self.assertEqual(states["horizon"]["last_usable"], NOW.isoformat())
+        self.assertEqual(states["aihot"]["last_usable"], later.isoformat())
+
+    def test_duplicate_original_urls_keep_all_sources_and_exact_time(self):
+        table = {
+            "learnprompt": [article("learnprompt", "same", timedelta(hours=1), query="?utm_source=lp")],
+            "horizon": [{
+                **article("horizon", "same", timedelta(minutes=5)),
+                "time_basis": "horizon_source",
+            }],
+            "aihot": [
+                article("aihot", "newer", timedelta(minutes=30)),
+                article("aihot", "past_cutoff", timedelta(days=7)),
+                article("aihot", "future", -timedelta(days=1)),
+            ],
+        }
+        store = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: table[source])
+        items = store.refresh(NOW)["items"]
+        self.assertEqual([item["title"] for item in items], ["newer", "same", "past_cutoff"])
+        self.assertEqual(items[1]["source_ids"], ["learnprompt", "horizon"])
+        self.assertEqual(items[1]["published_at"], (NOW - timedelta(hours=1)).isoformat())
+        self.assertEqual(items[1]["url"], "https://example.com/same?utm_source=lp")
+
+    def test_rapid_reload_respects_aihot_cache_interval(self):
+        calls = []
+
+        def fetch(source, now, *, backfill):
+            calls.append((source, now))
+            return [article(source, source, timedelta(hours=1))]
+
+        store = NewsStore(self.cache, SOURCES, fetch)
+        store.refresh(NOW)
+        quick = store.refresh(NOW + timedelta(seconds=15))
+        later = store.refresh(NOW + timedelta(seconds=61))
+        self.assertEqual(len(quick["items"]), 3)
+        self.assertEqual(len(later["items"]), 3)
+        self.assertEqual([stamp for source, stamp in calls if source == "aihot"],
+                         [NOW, NOW + timedelta(seconds=61)])
+        self.assertEqual(len([source for source, stamp in calls if source == "horizon"]), 3)
+
+    def test_related_coverage_groups_story_and_counts_independent_publishers(self):
+        first = {
+            **article("learnprompt", "model", timedelta(hours=2)),
+            "title": "Google launches Nano Banana 3 with new image editing tools",
+            "url": "https://blog.google/nano-banana-3",
+            "publisher": "Google",
+        }
+        second = {
+            **article("aihot", "editor", timedelta(hours=1)),
+            "title": "Google releases Nano Banana 3 with new image editing tools",
+            "url": "https://example.org/story",
+            "publisher": "Example News",
+            "related_reports": [{
+                "url": first["url"], "title": first["title"], "publisher": first["publisher"],
+                "published_at": first["published_at"],
+            }],
+        }
+        stale = article("horizon", "old", timedelta(days=8))
+        second["related_reports"].append(stale)
+        extra = {
+            **article("horizon", "model", timedelta(hours=2), query="?utm_medium=test"),
+            "title": first["title"], "url": first["url"] + "?utm_medium=test",
+            "publisher": "Google Blog",
+        }
+        table = {"learnprompt": [first], "horizon": [extra], "aihot": [second]}
+        result = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: table[source]).refresh(NOW)
+        self.assertEqual(len(result["items"]), 1)
+        story = result["items"][0]
+        self.assertEqual(story["source_ids"], ["learnprompt", "horizon", "aihot"])
+        self.assertEqual(story["publisher_count"], 2)
+        self.assertEqual(story["report_count"], 2)
+        self.assertEqual({report["publisher"] for report in story["reports"]}, {"Google", "Example News"})
+        self.assertNotIn(stale["url"], self.cache.read_text())
+
+    def test_similar_recent_headlines_merge_but_other_model_versions_do_not(self):
+        table = {
+            "learnprompt": [{
+                **article("learnprompt", "release", timedelta(hours=1)),
+                "title": "Google launches Nano Banana 3 with layered image editing and transparent backgrounds",
+            }, {
+                **article("learnprompt", "preview", timedelta(hours=2)),
+                "title": "Google launches Nano Banana 2 with layered image editing and transparent backgrounds",
+            }],
+            "horizon": [{
+                **article("horizon", "edition", timedelta(hours=3)),
+                "title": "Google releases Nano Banana 3 with layered image editing and transparent backgrounds",
+            }],
+            "aihot": [],
+        }
+        result = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: table[source]).refresh(NOW)
+        self.assertEqual(len(result["items"]), 2)
+        self.assertEqual(result["items"][0]["report_count"], 2)
+        self.assertEqual(result["items"][1]["report_count"], 1)
+
+    def test_top_stories_use_recent_corroboration_and_skip_observed_items(self):
+        launch = {
+            **article("learnprompt", "launch", timedelta(hours=4)),
+            "url": "https://company.example/release", "is_primary": True,
+            "related_reports": [{
+                **article("learnprompt", "coverage", timedelta(hours=3)),
+                "url": "https://news.example/story",
+            }],
+        }
+        fresh = article("horizon", "single", timedelta(minutes=20))
+        yesterday = article("horizon", "yesterday", timedelta(hours=25))
+        trend = {
+            **article("aihot", "popular", timedelta(minutes=5)),
+            "time_basis": "observed", "kind": "trend",
+        }
+        table = {"learnprompt": [launch], "horizon": [fresh, yesterday], "aihot": [trend]}
+        result = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: table[source]).refresh(NOW)
+        self.assertEqual([item["title"] for item in result["items"]], ["popular", "single", "launch", "yesterday"])
+        self.assertEqual([item["title"] for item in result["top_stories"]], ["launch", "single"])
+        self.assertGreater(result["top_stories"][0]["rank_score"], result["top_stories"][1]["rank_score"])
+
+    def test_weekly_stories_rank_evidence_from_a_rolling_seven_days(self):
+        launch = {
+            **article("learnprompt", "launch", timedelta(hours=4)),
+            "related_reports": [{
+                **article("learnprompt", "announcement", timedelta(days=4)),
+                "url": "https://company.example/announcement",
+                "is_primary": True,
+            }],
+        }
+        table = {
+            "learnprompt": [launch],
+            "horizon": [
+                article("horizon", "single", timedelta(minutes=20)),
+                article("horizon", "archive_a", timedelta(hours=25)),
+                article("horizon", "archive_z", timedelta(hours=25)),
+                article("horizon", "cutoff", timedelta(days=7)),
+                article("horizon", "expired", timedelta(days=7, seconds=1)),
+                article("horizon", "date_only", timedelta(days=2), precision="day"),
+            ],
+            "aihot": [
+                {**article("aihot", "digest", timedelta(hours=1)), "kind": "digest"},
+                {**article("aihot", "trend", timedelta(hours=1)), "kind": "trend"},
+                {**article("aihot", "observed", timedelta(hours=1)), "time_basis": "observed"},
+            ],
+        }
+        store = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: table[source])
+        result = store.refresh(NOW)
+
+        daily = result["top_stories"]
+        weekly = result.get("top_weekly_stories", [])
+        self.assertEqual([item["title"] for item in daily], ["single", "launch"])
+        self.assertEqual([item["title"] for item in weekly], ["launch", "single", "archive_z", "archive_a", "cutoff"])
+        latest_launch = next(item for item in result["items"] if item["title"] == "launch")
+        self.assertGreater(weekly[0]["rank_score"], daily[1]["rank_score"])
+        self.assertEqual(latest_launch["rank_score"], daily[1]["rank_score"])
+        self.assertEqual(weekly[0]["reports"], latest_launch["reports"])
+        self.assertNotIn("expired", self.cache.read_text())
+
+        later = store.refresh(NOW + timedelta(seconds=1))
+        self.assertNotIn("cutoff", [item["title"] for item in later["top_weekly_stories"]])
+        self.assertNotIn("cutoff", self.cache.read_text())
+
+    def test_seen_again_without_a_publication_time_does_not_become_newer(self):
+        def fetch(source, now, **kwargs):
+            item = article(source, "trend", timedelta())
+            return [{**item, "published_at": now.isoformat(), "time_basis": "observed"}] if source == "horizon" else []
+
+        store = NewsStore(self.cache, SOURCES, fetch)
+        store.refresh(NOW)
+        result = store.refresh(NOW + timedelta(hours=1))
+        self.assertEqual(result["items"][0]["published_at"], NOW.isoformat())
+
+    def test_models_linked_in_different_languages_group_as_same_release(self):
+        def model(source, title, url):
+            return {**article(source, "model", timedelta(hours=2)), "title": title, "url": url}
+
+        table = {
+            "learnprompt": [
+                model("learnprompt", "Google launches image model Nano Banana3 with layer separation",
+                      "https://example.com/launch"),
+                model("learnprompt", "Notebook launches comics built on Nano Banana 3",
+                      "https://example.com/notebook"),
+            ],
+            "horizon": [model("horizon", "谷歌发布 Nano Banana 3：支持对象编辑与透明背景",
+                              "https://blog.google/model")],
+            "aihot": [model("aihot", "Nano Banana 3 launches on Krea", "https://example.org/krea")],
+        }
+        result = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: table[source]).refresh(NOW)
+        self.assertEqual(len(result["items"]), 3)
+        launches = [item for item in result["items"] if item["report_count"] == 2]
+        self.assertEqual(len(launches), 1)
+        self.assertEqual(launches[0]["source_ids"], ["learnprompt", "horizon"])
+
+    def test_distinct_changelog_fragments_stay_separate(self):
+        link = "https://ai.google.dev/gemini-api/docs/changelog"
+        table = {
+            "learnprompt": [
+                {**article("learnprompt", "one", timedelta(days=2)), "url": link + "#12-07-2026"},
+                {**article("learnprompt", "two", timedelta(days=1)), "url": link + "#12-08-2026"},
+            ],
+            "horizon": [], "aihot": [],
+        }
+        result = NewsStore(self.cache, SOURCES, lambda source, now, **kwargs: table[source]).refresh(NOW)
+        self.assertEqual(len(result["items"]), 2)

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 185" width="180" height="185" role="img" aria-labelledby="unpackai_primary_symbol_black_1" aria-describedby="unpackai_primary_symbol_black_description">
+  <title id="unpackai_primary_symbol_black_1">unpackAI — Revenue Growth / Original AI box symbol</title>
+  <desc id="unpackai_primary_symbol_black_description">Primary brand logo. The open carton carries the original AI lettering. A rising chart, an arrow and a coin emerge from the open box.</desc>
+  <g transform="translate(-188 49)">
+    <defs>
+      <clipPath id="unpackai_primary_symbol_black_5">
+        <path d="M189 -65H360V16L294 28L289.83 28.1L218.67 16.1L189 11Z" />
+      </clipPath>
+    </defs>
+    <g fill="#1F1F1F" color="#1F1F1F">
+      <g id="unpackai_primary_symbol_black_8">
+        <path fill-rule="evenodd" d="M220.47 12.4 230.589 14.104 231.079 9.76Z" />
+        <path fill-rule="evenodd" d="M333.69 6.98 301.793 3.287 300.298 20.375Z" />
+      </g>
+      <g id="unpackai_primary_symbol_black_11" clip-path="url(#unpackai_primary_symbol_black_5)">
+        <g transform="translate(238 -34) rotate(5) scale(1)">
+          <g fill="none" stroke="#1F1F1F" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 72V51h13v21M26 72V39h13v33M47 72V29h14v43" />
+            <path d="M5 39l13-9 11 1 16-15m-7 1 7-1-1 7" />
+            <circle cx="63" cy="13" r="11.5" />
+            <path stroke-width="1.85" d="M67.3 8.3c-1-1-2.3-1.6-4-1.6-2.1 0-3.9 1.1-3.9 3 0 4 7.6 2.5 7.6 6.5 0 1.9-1.8 3.1-4 3.1-1.9 0-3.4-.6-4.5-1.8M63.3 5.4v15.2" />
+          </g>
+        </g>
+      </g>
+      <g id="unpackai_primary_symbol_black_18">
+        <polygon points="215.04 21.47 216.45 37.95 201.65 41.58 215.04 21.47" />
+        <polygon points="312.24 64.75 334.67 52.87 332.99 81.64 293.68 115.02 294.02 37.31 306.67 62.96 308.53 66.72 312.24 64.75" />
+        <polygon points="354 38.01 334.94 48.11 310.33 61.16 294.06 28.18 293.68 27.42 336.77 10.13 336.84 10.25 337.12 10.7 354 38.01" />
+      </g>
+      <path id="unpackai_primary_symbol_black_22" aria-label="Original AI inscription" fill-rule="evenodd" d="M218.67 16L220.44 37L225.11 91.5L289.44 115.65L289.73 50.78L289.83 28.06ZM254.13 83.73 253.44 68.18 240.69 64.58 241.62 79.58 235.62 77.63 233.0 39.47 259.26 45.39 260.7 85.88 254.13 83.73ZM266.92 87.92 265.82 47.0 273.0 48.61 273.74 90.16 266.92 87.92ZM252.73 52.16 253.08 60.2 240.22 56.79 239.73 48.95 252.73 52.16Z" />
+    </g>
+  </g>
+</svg>

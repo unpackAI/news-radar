@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="440" viewBox="0 0 1280 440" role="img" aria-labelledby="title desc">
+  <title id="title">unpackAI News Radar</title>
+  <desc id="desc">Signals from multiple news sources converge on an illuminated radar display.</desc>
+  <defs>
+    <clipPath id="frame"><rect width="1280" height="440" rx="18"/></clipPath>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0v24" fill="none" stroke="#91adf5" stroke-opacity=".12"/>
+    </pattern>
+    <linearGradient id="grid-fade" x1="0" y1="0" x2="1" y2="0" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".4" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <mask id="grid-visibility"><rect x="568" width="712" height="440" fill="url(#grid-fade)"/></mask>
+    <radialGradient id="halo" cx="75%" cy="50%" r="42%" gradientTransform="translate(0 -.31) scale(1 1.62)">
+      <stop stop-color="#0354ff" stop-opacity=".3"/><stop offset="1" stop-color="#0354ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sweep" x1="909" y1="214" x2="1105" y2="140" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0354ff" stop-opacity=".02"/><stop offset="1" stop-color="#3479ff" stop-opacity=".86"/>
+    </linearGradient>
+    <linearGradient id="joined-signal" x1="938" x2="1199" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c4d6ff"/><stop offset=".67" stop-color="#6198ff"/><stop offset="1" stop-color="#3479ff" stop-opacity=".32"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="440" fill="#1a1e28"/>
+    <rect width="1280" height="440" fill="url(#halo)"/>
+    <rect x="568" width="712" height="440" fill="url(#grid)" mask="url(#grid-visibility)"/>
+    <path d="M0 2H1280" stroke="#0354ff" stroke-width="4"/>
+
+    <g fill="none" stroke="#6484c7" stroke-opacity=".66">
+      <circle cx="938" cy="220" r="172"/>
+      <circle cx="938" cy="220" r="134"/>
+      <circle cx="938" cy="220" r="96"/>
+      <circle cx="938" cy="220" r="58"/>
+      <path d="M938 49v342M766 220h344M817 99l242 242M817 341l242-242" stroke-opacity=".35"/>
+      <circle cx="938" cy="220" r="187" stroke-dasharray="1 11" stroke-width="2"/>
+      <path d="M938 39v18m0 326v18M757 220h18m326 0h18" stroke-width="2"/>
+    </g>
+    <path d="M938 220 886 56a172 172 0 0 1 219 122Z" fill="url(#sweep)"/>
+    <path d="M938 220l167-42" stroke="#88b6ff" stroke-width="2"/>
+    <path d="M886 56a172 172 0 0 1 219 122" fill="none" stroke="#6e9dff" stroke-width="2"/>
+
+    <g fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M636 131h60c28 0 50 12 74 32l36 30c20 17 41 27 74 27h58" stroke="#739dff" stroke-opacity=".86"/>
+      <path d="M589 177h93c37 0 59 4 83 14l39 17c17 7 39 12 65 12h69" stroke="#739dff" stroke-opacity=".52"/>
+      <path d="M623 220h315" stroke="#6198ff" stroke-opacity=".64"/>
+      <path d="M608 269h74c38 0 60-5 84-16l38-19c20-10 41-14 65-14h69" stroke="#739dff" stroke-opacity=".52"/>
+      <path d="M650 312h46c28 0 50-12 74-32l36-31c20-17 41-29 74-29h58" stroke="#739dff" stroke-opacity=".86"/>
+      <path d="M938 220h261" stroke="url(#joined-signal)" stroke-width="3"/>
+    </g>
+    <g fill="#1a1e28" stroke="#83a8ff" stroke-width="2">
+      <circle cx="636" cy="131" r="5"/><circle cx="589" cy="177" r="5"/>
+      <circle cx="623" cy="220" r="5"/><circle cx="608" cy="269" r="5"/><circle cx="650" cy="312" r="5"/>
+    </g>
+    <g fill="#aac8ff">
+      <circle cx="904" cy="127" r="4"/><circle cx="975" cy="164" r="5"/>
+      <circle cx="1010" cy="111" r="3"/><circle cx="1059" cy="159" r="3"/>
+      <circle cx="850" cy="272" r="3"/><circle cx="991" cy="301" r="4"/>
+    </g>
+    <circle cx="975" cy="164" r="12" fill="none" stroke="#9ac2ff" stroke-opacity=".52"/>
+    <circle cx="1031" cy="326" r="4" fill="#ff6d45"/>
+    <circle cx="1031" cy="326" r="10" fill="none" stroke="#ff6d45" stroke-opacity=".55"/>
+    <circle cx="938" cy="220" r="15" fill="#17478e" stroke="#83b3ff" stroke-width="1.5"/>
+    <circle cx="938" cy="220" r="6" fill="#f5f8ff"/>
+    <circle cx="1199" cy="220" r="5" fill="#3479ff"/>
+
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-weight="700">
+      <rect x="78" y="101" width="24" height="3" rx="1.5" fill="#6198ff"/>
+      <text x="113" y="110" fill="#d9e5ff" font-size="21" letter-spacing=".3">unpackAI</text>
+      <text x="73" y="218" fill="#f5f8ff" font-size="111" letter-spacing="-4.2">AI News</text>
+      <text x="73" y="325" fill="#b7ceff" font-size="111" letter-spacing="-4.2">Radar</text>
+    </g>
+  </g>
+  <rect x=".5" y=".5" width="1279" height="439" rx="17.5" fill="none" stroke="#7d96cd" stroke-opacity=".3"/>
+</svg>

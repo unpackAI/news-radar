@@ -1,0 +1,28 @@
+name: unpackai-newsnow
+
+services:
+  newsnow:
+    image: ghcr.io/ourongxing/newsnow@sha256:98b62bd971d308040937fdfde5263a00715b357894936e88b3ce3c0d8adbf55a
+    restart: unless-stopped
+    # This pinned image predates the WallStreetCN URL update in NewsNow v0.0.44.
+    command:
+      - sh
+      - -ec
+      - |
+        source_file=output/server/chunks/routes/api/index2.mjs
+        sed -i 's|https://api-one\.wallstcn\.com/apiv1/content|https://api-one-wscn.awtmt.com/apiv1/content|g' "$$source_file"
+        grep -Fq 'https://api-one-wscn.awtmt.com/apiv1/content' "$$source_file"
+        exec node output/server/index.mjs
+    ports:
+      - "127.0.0.1:4444:4444"
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4444"
+      NODE_ENV: production
+      INIT_TABLE: "true"
+      ENABLE_CACHE: "true"
+    volumes:
+      - newsnow_cache:/usr/app/.data
+
+volumes:
+  newsnow_cache:

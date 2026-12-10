@@ -1,0 +1,336 @@
+"""Exercise the feed and translation routes through the loopback HTTP server."""
+
+import json
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from pathlib import Path
+from time import monotonic, sleep
+from unittest.mock import patch
+
+import server
+from news_store import NewsStore
+
+
+def article(source, title, now):
+    return {"source_id": source, "title": title, "url": f"https://example.com/{title}",
+            "published_at": now.isoformat(), "publisher": "Example"}
+
+
+class RadarRouteTests(unittest.TestCase):
+    def setUp(self):
+        temporary_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_dir.cleanup)
+        self.cache = Path(temporary_dir.name) / "feed.json"
+        self.httpd = server.create_server(0, self.cache, refresh_interval=None)
+        thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(self.httpd.shutdown)
+
+    def post(self, payload, **headers):
+        connection = HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+        try:
+            connection.request(
+                "POST", "/api/translate", None if payload is None else json.dumps(payload).encode(),
+                {"Content-Type": "application/json", **headers},
+            )
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def get_partner_feed(self):
+        return self.get("/api/v1/feed")
+
+    def get(self, path):
+        connection = HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def test_dashboard_reads_saved_news_without_initiating_refresh(self):
+        with patch.object(server.NewsStore, "refresh", return_value={"items": []}) as refresh:
+            status, result = self.get("/api/feed")
+        refresh.assert_not_called()
+        self.assertEqual(status, 503)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertFalse(result["refreshing"])
+        self.assertEqual(result["top_stories"], [])
+        self.assertEqual(result["top_weekly_stories"], [])
+
+    def test_partner_feed_reads_saved_news_without_waiting_for_refresh(self):
+        now = datetime.now(timezone.utc)
+        previous = (now - timedelta(hours=1)).isoformat()
+        article = {
+            "source_id": "learnprompt", "url": "https://example.com/story?utm_source=news",
+            "title": "A new model", "publisher": "Example", "published_at": previous,
+            "summary": "Not part of the integration payload",
+        }
+        entries = {key: {"last_attempt": now.isoformat(), "last_success": now.isoformat(),
+                         "status": "ok"} for key in server.ADAPTERS}
+        entries["learnprompt"].update(status="error", last_success=previous,
+                                      message="Internal upstream details")
+        self.cache.write_text(json.dumps({"items": [article], "sources": entries}))
+
+        with patch.object(server.NewsStore, "refresh") as refresh:
+            status, result = self.get_partner_feed()
+            refresh.assert_not_called()
+
+        self.assertEqual(status, 200)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["checked_at"], now.isoformat())
+        self.assertEqual(result["items"][0]["id"], "https://example.com/story")
+        self.assertEqual(result["items"][0]["source_ids"], ["learnprompt"])
+        self.assertNotIn("summary", result["items"][0])
+        source = next(entry for entry in result["sources"] if entry["id"] == "learnprompt")
+        self.assertEqual(source["last_success"], previous)
+        self.assertNotIn("message", source)
+
+        for entry in entries.values():
+            entry["status"] = "error"
+        self.cache.write_text(json.dumps({"items": [article], "sources": entries}))
+        status, result = self.get_partner_feed()
+        self.assertEqual((status, result["status"], len(result["items"])), (200, "cached", 1))
+
+    def test_partner_feed_returns_a_clear_unavailable_response_without_a_snapshot(self):
+        for cached_data in (None, "broken JSON", json.dumps({"items": [], "sources": {}})):
+            with self.subTest(cached_data=cached_data):
+                if cached_data is not None:
+                    self.cache.write_text(cached_data)
+                status, result = self.get_partner_feed()
+                self.assertEqual((status, result["status"], result["items"]), (503, "unavailable", []))
+
+    def test_returns_translations_in_input_order(self):
+        items = [
+            {"text": "A new model", "published_at": "2026-12-09T04:00:00+00:00"},
+            {"text": "A new benchmark", "published_at": "2026-12-09T04:00:00Z"},
+        ]
+        with patch.object(server, "translate_items", return_value=(["Новая модель", None], 1)) as translate:
+            status, result = self.post(
+                {"language": "ru", "items": items},
+                Origin=f"http://127.0.0.1:{self.httpd.server_port}",
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {"translations": ["Новая модель", None], "failed": 1})
+        translate.assert_called_once_with("ru", items)
+
+    def test_rejects_cross_origin_translation_requests(self):
+        with patch.object(server, "translate_items") as translate:
+            status, _ = self.post({"language": "zh", "items": []}, Origin="http://example.com")
+        self.assertEqual(status, 403)
+        translate.assert_not_called()
+
+    def test_rejects_unsupported_languages_and_oversized_batches(self):
+        with patch.object(server, "translate_items") as translate:
+            self.assertEqual(self.post({"language": "de", "items": []})[0], 400)
+            self.assertEqual(self.post({"language": "en", "items": [{}] * 101})[0], 400)
+            oversized = {"Content-Length": str(server.MAX_TRANSLATION_BODY + 1)}
+            self.assertEqual(self.post(None, **oversized)[0], 413)
+        translate.assert_not_called()
+
+    def test_reports_unavailable_local_model(self):
+        items = [{"text": "A new model", "published_at": "2026-12-09T04:00:00Z"}]
+        with patch.object(server, "translate_items", side_effect=RuntimeError("missing model")):
+            status, result = self.post({"language": "zh", "items": items})
+        self.assertEqual(status, 503)
+        self.assertIn("error", result)
+
+
+class ScheduledRefreshTests(unittest.TestCase):
+    sources = {"one": "Source One", "two": "Source Two"}
+
+    def setUp(self):
+        temporary_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_dir.cleanup)
+        self.cache = Path(temporary_dir.name) / "feed.json"
+
+    def seed_cache(self):
+        store = NewsStore(self.cache, self.sources, lambda source, now, **_: [article(source, f"saved-{source}", now)])
+        store.refresh(datetime.now(timezone.utc) - timedelta(hours=1))
+
+    def serve(self, fetch, interval, **options):
+        adapters = {source: (name, fetch) for source, name in self.sources.items()}
+        with patch.object(server, "ADAPTERS", adapters):
+            self.httpd = server.create_server(0, self.cache, refresh_interval=interval, **options)
+        thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(self.httpd.shutdown)
+
+    def request(self, path, method="GET", *, body=None, **headers):
+        conn = HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=1)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            response = conn.getresponse()
+            content = response.read()
+            content_type = response.getheader("Content-Type", "")
+            payload = json.loads(content) if content and content_type.startswith("application/json") else content
+            return response.status, payload, response.getheader("ETag")
+        finally:
+            conn.close()
+
+    def wait_for_status(self, state):
+        deadline = monotonic() + 3
+        while monotonic() < deadline:
+            code, snapshot, _ = self.request("/api/feed")
+            if snapshot["status"] == state and not snapshot["refreshing"]:
+                return code, snapshot
+            sleep(0.02)
+        self.fail(f"The background refresh did not finish with status {state}.")
+
+    def test_https_proxy_routes_keep_public_origin_and_loopback_access(self):
+        self.seed_cache()
+        public_host = "radar.example.com"
+        public_origin = f"https://{public_host}"
+        self.serve(lambda source, now, **_: [article(source, source, now)], None, public_origin=public_origin)
+        self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
+        self.assertEqual(self.request("/", Host=public_host)[0], 200)
+        self.assertEqual(self.request("/api/feed", Host=public_host)[0], 200)
+        self.assertEqual(self.request("/api/v1/feed", "HEAD", Host=public_host)[0], 200)
+        self.assertEqual(self.request("/api/v1/feed")[0], 200)
+        with patch.object(server, "translate_items", return_value=([], 0)) as translate:
+            code, _, _ = self.request("/api/translate", "POST", body='{"language":"zh","items":[]}',
+                                      Host=public_host, Origin=public_origin,
+                                      **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
+            self.assertEqual(code, 200)
+            translate.assert_called_once_with("zh", [])
+        code, _, _ = self.request("/api/feed/refresh", "POST", Host=public_host, Origin=public_origin)
+        self.assertEqual(code, 202)
+
+    def test_https_proxy_rejects_mismatched_hosts_origins_and_forwarded_values(self):
+        public_host = "radar.example.com"
+        public_origin = f"https://{public_host}"
+        self.serve(lambda *args, **kwargs: [], None, public_origin=public_origin)
+        forwarded = {"X-Forwarded-Host": public_host, "X-Forwarded-Proto": "https"}
+        for headers in (
+            {"Host": public_host},
+            {"Host": public_host, "Origin": "null"},
+            {"Host": public_host, "Origin": f"http://{public_host}", **forwarded},
+            {"Host": public_host, "Origin": "https://other.example.com"},
+            {"Host": "other.example.com", "Origin": public_origin, **forwarded},
+            {"Host": public_host, "Origin": public_origin, "Sec-Fetch-Site": "cross-site"},
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("/api/feed/refresh", "POST", **headers)[0], 403)
+        self.assertEqual(self.request("/", Host="other.example.com", **forwarded)[0], 403)
+
+    def test_public_origin_requires_a_canonical_https_host(self):
+        for origin in ("", "radar.example.com", "http://radar.example.com", "https://radar.example.com/",
+                       "https://radar.example.com:443", "https://user@radar.example.com", "https://radar.example.com?",
+                       "https://radar.example.com#foo", "https://radar.\nexample.com", "https://radar..example.com"):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                server.create_server(0, self.cache, public_origin=origin)
+
+    def test_warm_snapshot_is_immediate_during_partial_outage_and_manual_requests_coalesce(self):
+        start = threading.Event()
+        release = threading.Event()
+        extra_refresh = threading.Event()
+        calls = []
+
+        def fetch(source, now, **_):
+            calls.append(source)
+            if source == "one":
+                if calls.count("one") > 1:
+                    extra_refresh.set()
+                start.set()
+                release.wait(4)
+                raise TimeoutError("Internal upstream details")
+            return [article(source, "fresh-two", now)]
+
+        self.seed_cache()
+        self.serve(fetch, 30)
+        self.addCleanup(release.set)
+        self.assertTrue(start.wait(1))
+        code, saved, etag = self.request("/api/feed")
+        self.assertEqual((code, saved["status"], saved["refreshing"]), (200, "ok", True))
+        self.assertEqual({item["title"] for item in saved["items"]}, {"saved-one", "saved-two"})
+        self.assertEqual(self.request("/api/v1/feed")[0], 200)
+        cache_check = self.request("/api/feed", **{"If-None-Match": etag})
+        if cache_check[0] == 200:
+            # The conditional request can cross the minute boundary used by rolling rankings.
+            cache_check = self.request("/api/feed", **{"If-None-Match": cache_check[2]})
+        self.assertEqual(cache_check[0], 304)
+        self.assertEqual(self.request("/api/feed/refresh", "POST", Origin="https://example.com")[0], 403)
+        for _ in range(2):
+            code, pending, _ = self.request("/api/feed/refresh", "POST")
+            self.assertEqual((code, pending), (202, {"refreshing": True}))
+        release.set()
+
+        code, dashboard = self.wait_for_status("partial")
+        self.assertEqual(code, 200)
+        self.assertEqual({item["title"] for item in dashboard["items"]}, {"saved-one", "saved-two", "fresh-two"})
+        self.assertEqual({item["title"] for item in dashboard["top_stories"]},
+                         {"saved-one", "saved-two", "fresh-two"})
+        self.assertFalse(extra_refresh.wait(0.1))
+        self.assertEqual(sorted(calls), ["one", "two"])
+        code, partner, _ = self.request("/api/v1/feed")
+        self.assertEqual((code, partner["status"]), (200, "partial"))
+        for payload in (dashboard, partner):
+            self.assertNotIn("Internal upstream details", json.dumps(payload))
+            sources = {source["id"]: source for source in payload["sources"]}
+            self.assertEqual(sources["one"]["status"], "error")
+            self.assertEqual(sources["two"]["status"], "ok")
+
+    def test_manual_refresh_queues_a_background_check_from_idle(self):
+        self.serve(lambda source, now, **_: [article(source, source, now)], None)
+        code, before, _ = self.request("/api/feed")
+        self.assertEqual((code, before["refreshing"]), (503, False))
+        code, pending, _ = self.request("/api/feed/refresh", "POST")
+        self.assertEqual((code, pending), (202, {"refreshing": True}))
+        code, dashboard = self.wait_for_status("ok")
+        self.assertEqual(code, 200)
+        self.assertEqual({item["title"] for item in dashboard["items"]}, set(self.sources))
+
+    def test_both_routes_serve_saved_stories_when_all_adapters_fail(self):
+        def offline(*args, **kwargs):
+            raise TimeoutError("Offline")
+
+        self.seed_cache()
+        self.serve(offline, 30)
+        code, snapshot = self.wait_for_status("cached")
+        self.assertEqual(code, 200)
+        partner_code, partner, _ = self.request("/api/v1/feed")
+        self.assertEqual((partner_code, partner["status"]), (200, "cached"))
+        for payload in (snapshot, partner):
+            self.assertEqual({item["title"] for item in payload["items"]}, {"saved-one", "saved-two"})
+            self.assertEqual({source["status"] for source in payload["sources"]}, {"error"})
+
+    def test_cold_all_source_failure_returns_503_then_automatic_refresh_recovers(self):
+        scheduled = threading.Event()
+        recovered = threading.Event()
+        one_attempts = 0
+
+        def fetch(source, now, **_):
+            nonlocal one_attempts
+            if source == "one":
+                one_attempts += 1
+                if one_attempts == 2:
+                    scheduled.set()
+            if not recovered.is_set():
+                raise TimeoutError("Offline")
+            return [article(source, f"recovered-{source}", now)]
+
+        self.serve(fetch, 0.1)
+        self.assertTrue(scheduled.wait(3), "A second fetch should run even without API requests")
+        for path in ("/api/feed", "/api/v1/feed"):
+            code, payload, _ = self.request(path)
+            self.assertEqual((code, payload["status"], payload["items"]), (503, "unavailable", []))
+        recovered.set()
+        code, dashboard = self.wait_for_status("ok")
+        self.assertEqual(code, 200)
+        partner_code, partner, _ = self.request("/api/v1/feed")
+        self.assertEqual((partner_code, partner["status"]), (200, "ok"))
+        for payload in (dashboard, partner):
+            self.assertEqual({item["title"] for item in payload["items"]}, {"recovered-one", "recovered-two"})
+
+
+if __name__ == "__main__":
+    unittest.main()

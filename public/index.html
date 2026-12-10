@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>AI News Radar · unpackAI</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/unpackai_icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/i18n.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <img class="brand" src="/assets/unpackai.svg" width="366" height="185" alt="unpackAI">
+      <div class="refresh-tools">
+        <time class="refresh-time" id="refresh-time" hidden></time>
+        <label class="sr-only" for="language-select" data-label="language">Language</label>
+        <select id="language-select" class="language-select">
+          <option value="en" lang="en">English</option>
+          <option value="zh" lang="zh-CN">简体中文</option>
+          <option value="ru" lang="ru">Русский</option>
+        </select>
+        <button class="refresh-button" id="refresh" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 11a8 8 0 0 0-14-5L3 9m0 0V4m0 5h5M4 13a8 8 0 0 0 14 5l3-3m0 0v5m0-5h-5"/>
+          </svg>
+          <span>Refresh</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="intro">
+      <div class="frame">
+        <h1 data-label="title">AI News Radar</h1>
+        <p data-label="intro">The past seven days of AI news.</p>
+      </div>
+    </div>
+
+    <div class="frame workspace">
+      <aside class="sources" aria-labelledby="sources-heading">
+        <h2 id="sources-heading" data-label="sources">Sources</h2>
+        <div class="source-list" id="sources" role="group" aria-label="Filter by source"></div>
+        <div class="source-picker">
+          <label for="source-select" data-label="sources">Sources</label>
+          <select id="source-select"><option value="all">All sources</option></select>
+        </div>
+        <p class="source-credit" id="source-credit" hidden>
+          <a target="_blank" rel="noopener noreferrer" data-label="upcurrentCredit">Upcurrent data</a> ·
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
+        </p>
+      </aside>
+      <section class="feed" aria-labelledby="feed-heading">
+        <div class="feed-heading">
+          <h2 class="sr-only" id="feed-heading">Latest stories</h2>
+          <div class="view-switch" role="group" aria-label="Story view">
+            <button class="view-option" type="button" data-view="latest" aria-pressed="true">Latest</button>
+            <button class="view-option" type="button" data-view="top" aria-pressed="false" aria-label="Top stories (24h)" disabled>
+              <strong>Top stories</strong> <span>24h</span>
+            </button>
+            <button class="view-option" type="button" data-view="weekly" aria-pressed="false" disabled>Top Weekly News</button>
+          </div>
+          <span class="feed-count" id="feed-count" aria-live="polite"></span>
+        </div>
+        <p class="notice" id="feed-status" role="status">Loading saved stories…</p>
+        <p class="notice translation-status" id="translation-status" role="status" hidden></p>
+        <div id="stories" aria-busy="true">
+          <div class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div>
+        </div>
+        <button class="more-button" id="show-more" type="button" data-label="more" hidden>Show more stories</button>
+        <noscript><p>This feed needs JavaScript to fetch the latest stories.</p></noscript>
+      </section>
+    </div>
+  </main>
+  <template id="article-template">
+    <li class="story">
+      <div class="story-timing">
+        <span class="story-rank" hidden></span>
+        <time class="story-time"></time>
+        <span class="time-basis" hidden>Detected</span>
+      </div>
+      <div class="story-text">
+        <h4 class="story-title">
+          <a class="story-link" target="_blank" rel="noopener noreferrer">
+            <span class="story-headline"></span>
+            <svg class="story-arrow" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.35">
+              <path d="M4 12l8-8m-7 0h7v7"/>
+            </svg>
+          </a>
+        </h4>
+        <p class="story-meta"><span class="publisher"></span><span class="radars"></span><span class="story-kind"></span></p>
+        <p class="story-summary" hidden></p>
+        <details class="story-reports" hidden>
+          <summary>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4">
+              <path d="m6 4 4 4-4 4"/>
+            </svg>
+            <span></span>
+          </summary>
+          <ul class="report-list"></ul>
+        </details>
+      </div>
+    </li>
+  </template>
+</body>
+</html>

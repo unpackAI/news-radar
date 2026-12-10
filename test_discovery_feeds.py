@@ -1,0 +1,135 @@
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from discovery_feeds import fetch_newsnow_channel, fetch_source
+from feeds import PartialFeedError
+
+
+NOW = datetime(2026, 12, 9, 9, tzinfo=timezone.utc)
+
+
+class DiscoveryFeedTests(unittest.TestCase):
+    def test_upcurrent_distinguishes_trends_and_dated_changes_with_credit(self):
+        snapshot = {
+            "about": {"updated": "2026-12-09T08:00:00Z"},
+            "rising": [
+                {"name": "New tool", "score": 82, "url": "https://github.com/org/tool"},
+                {"name": "Older project", "at": "2026-11-20T09:00:00Z", "url": "https://github.com/org/older"},
+            ],
+            "headlines": [{"t": "Qwen releases a model", "at": "2026-12-09T05:00:00Z", "url": "https://example.org/launch"}],
+            "freeChanges": {"events": [
+                {"name": "New model", "type": "added", "prov": "OpenRouter", "at": "2026-12-08T20:00:00Z", "url": "https://openrouter.ai/org/model:free"},
+                {"name": "Undated listing", "type": "added", "url": "https://example.org/undated"},
+            ]},
+        }
+        with patch("discovery_feeds.get_json", return_value=snapshot):
+            records = fetch_source("upcurrent", NOW)
+
+        rows = {row["url"]: row for row in records}
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows["https://github.com/org/tool"]["time_basis"], "observed")
+        self.assertEqual(rows["https://github.com/org/tool"]["published_at"], "2026-12-09T08:00:00+00:00")
+        self.assertEqual(rows["https://example.org/launch"]["kind"], "article")
+        self.assertEqual(rows["https://openrouter.ai/org/model:free"]["title"], "New model added to OpenRouter’s free catalog")
+        self.assertEqual(rows["https://github.com/org/tool"]["credit"]["url"], "https://upcurrent.dev/")
+
+    def test_newsnow_filters_unrelated_titles_and_reports_channel_failures(self):
+        def get_channel(url, **kwargs):
+            identifier = parse_qs(urlsplit(url).query)["id"][0]
+            if identifier != "ithome":
+                raise TimeoutError("channel unavailable")
+            return {"status": "cache", "updatedTime": 1796803200000, "items": [
+                {"title": "豆包推出新模型", "url": "https://www.ithome.com/1/039/240.htm", "pubDate": 1796802600000},
+                {"title": "AI芯片发布", "url": "https://www.ithome.com/1/039/241.htm"},
+                {"title": "Railway tickets", "url": "https://www.ithome.com/1/039/242.htm"},
+                {"title": "ChatGPT update", "url": "https://invalid.test/story"},
+            ]}
+
+        with patch("discovery_feeds.get_json", side_effect=get_channel) as fetch:
+            with self.assertRaises(PartialFeedError) as caught:
+                fetch_source("newsnow", NOW)
+
+        self.assertCountEqual([call.args[0] for call in fetch.call_args_list], [
+            "http://127.0.0.1:4444/api/s?id=ithome",
+            "http://127.0.0.1:4444/api/s?id=thepaper",
+            "http://127.0.0.1:4444/api/s?id=wallstreetcn-quick",
+        ])
+        self.assertEqual([row["title"] for row in caught.exception.items], ["豆包推出新模型", "AI芯片发布"])
+        first, second = caught.exception.items
+        self.assertNotIn("time_basis", first)
+        self.assertEqual(second["time_basis"], "observed")
+        self.assertEqual(first["publisher"], "IT Home")
+
+    def test_ainews_reads_dated_issue_and_keeps_discovery_links_separate(self):
+        rss = '''<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item>
+            <title>AI News on Tuesday</title><link>https://latent.space/p/ai-news/</link>
+            <pubDate>Tue, 08 Dec 2026 10:30:00 GMT</pubDate>
+            <description>Daily briefing.</description>
+            <content:encoded><![CDATA[<p><a href="https://github.com/repo/project/releases/tag/v1">Project release</a>
+            <a href="https://latent.space/subscribe/">Subscribe</a>
+            <a href="https://x.com/example/status/123">Original X announcement</a>
+            <a href="https://arxiv.org/abs/2612.00123">Research paper</a>
+            <a href="https://arxiv.org/abs/2612.00123">Same paper</a></p>]]></content:encoded>
+            </item></channel></rss>'''
+        with patch("discovery_feeds.download", return_value=rss.encode()):
+            records = fetch_source("ainews", NOW)
+
+        self.assertEqual(len(records), 1)
+        issue = records[0]
+        self.assertEqual(issue["kind"], "digest")
+        self.assertEqual(issue["published_at"], "2026-12-08T10:30:00+00:00")
+        self.assertEqual([r["url"] for r in issue["discovery_links"]], [
+            "https://github.com/repo/project/releases/tag/v1",
+            "https://x.com/example/status/123",
+            "https://arxiv.org/abs/2612.00123",
+        ])
+        self.assertNotIn("related_reports", issue)
+        self.assertTrue(all("published_at" not in link for link in issue["discovery_links"]))
+
+    def test_newsnow_uses_wallstreetcn_publication_time_from_extra(self):
+        def get_channel(url, **kwargs):
+            identifier = parse_qs(urlsplit(url).query)["id"][0]
+            entries = [] if identifier != "wallstreetcn-quick" else [{
+                "title": "英伟达推出 AI 芯片",
+                "url": "https://wallstreetcn.com/livenews/123",
+                "extra": {"date": 1796802600000},
+            }]
+            return {"status": "success", "updatedTime": 1796803200000, "items": entries}
+
+        with patch("discovery_feeds.get_json", side_effect=get_channel):
+            row, = fetch_source("newsnow", NOW)
+
+        self.assertEqual(row["published_at"], "2026-12-09T07:50:00+00:00")
+        self.assertEqual(row["kind"], "article")
+
+    def test_newsnow_reads_it_home_publication_time_in_shanghai(self):
+        payload = {"status": "success", "items": [{
+            "title": "AI芯片发布",
+            "url": "https://www.ithome.com/1/039/241.htm",
+            "pubDate": "2026-12-09 15:57:55",
+        }]}
+        with patch("discovery_feeds.get_json", return_value=payload):
+            row, = fetch_newsnow_channel(("ithome", "IT Home", "ithome.com"), NOW)
+
+        self.assertEqual(row["published_at"], "2026-12-09T07:57:55+00:00")
+        self.assertEqual(row["kind"], "article")
+        self.assertNotIn("time_basis", row)
+
+    def test_newsnow_uses_refresh_time_only_for_a_later_observation(self):
+        payload = {"status": "success", "updatedTime": int(NOW.timestamp() * 1000) + 165, "items": [
+            {"title": "AI芯片发布", "url": "https://www.ithome.com/1/039/241.htm"},
+            {"title": "AI新功能预告", "url": "https://www.ithome.com/1/039/242.htm",
+             "pubDate": "2026-12-09T17:00:00.165+08:00"},
+        ]}
+        with patch("discovery_feeds.get_json", return_value=payload):
+            row, = fetch_newsnow_channel(("ithome", "IT Home", "ithome.com"), NOW)
+
+        self.assertEqual(row["url"], "https://www.ithome.com/1/039/241.htm")
+        self.assertEqual(row["published_at"], NOW.isoformat())
+        self.assertEqual(row["time_basis"], "observed")
+
+
+if __name__ == "__main__":
+    unittest.main()

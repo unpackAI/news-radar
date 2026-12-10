@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 366 185" width="366" height="185" role="img" aria-labelledby="unpackai_primary_lockup_black_1" aria-describedby="unpackai_primary_lockup_black_description">
+  <title id="unpackai_primary_lockup_black_1">unpackAI — Revenue Growth / Original AI</title>
+  <desc id="unpackai_primary_lockup_black_description">Primary brand logo. The open carton carries the original AI lettering. A rising chart, an arrow and a coin emerge from the open box.</desc>
+  <g transform="translate(0 49)">
+    <defs>
+      <clipPath id="unpackai_primary_lockup_black_5">
+        <path d="M189 -65H360V16L294 28L289.83 28.1L218.67 16.1L189 11Z" />
+      </clipPath>
+    </defs>
+    <g fill="#1F1F1F" color="#1F1F1F">
+      <path d="M12.225 83.57V65.3955V53.578V50.155H18.9895V53.8225V69.226V76.9685H23.309H32.274V68.0035V56.9195V50.2365H38.957V56.9195V71.345V78.028V83.57ZM71.4755 50.2365V58.2235V78.843V83.57H64.9555V79.984V64.5805V56.838H60.636H51.7525V65.803V76.887V83.57H45.0695V76.887V62.4615V55.7785V50.2365ZM97.5555 57.4085V56.5935H84.3525V76.8055H93.3175H97.5555ZM102.9345 83.57H93.399H84.3525V85.1185V97.0175H77.588V92.4535V77.9465V71.182V56.5935V49.829H84.3525H97.5555H104.32V54.556V75.42V83.57ZM130.4815 69.063H121.272H117.1155V76.072V76.887H130.4815ZM137.1645 50.155V56.838V63.521V71.345V76.887V83.57H130.4815H117.1155H110.4325V78.843V73.79V62.38H111.818H121.272H129.1775H130.4815V56.838H110.4325V50.155H130.4815ZM169.683 76.887V78.843V83.57H163H149.96H143.277V76.887V62.38V55.697V50.155H147.515H149.96H158.925H168.2975H169.683V56.838H163H158.8435H153.6275H149.96V76.887H153.6275H163ZM194.2145 83.57 182.4785 68.085V69.1445V83.57H175.7955V62.4615V55.7785V34.67H182.4785V62.4615V63.1135L193.7255 50.318H202.2015L188.754 65.64L202.3645 83.57Z" />
+      <g id="unpackai_primary_lockup_black_9">
+        <path fill-rule="evenodd" d="M220.47 12.4 230.589 14.104 231.079 9.76Z" />
+        <path fill-rule="evenodd" d="M333.69 6.98 301.793 3.287 300.298 20.375Z" />
+      </g>
+      <g id="unpackai_primary_lockup_black_12" clip-path="url(#unpackai_primary_lockup_black_5)">
+        <g transform="translate(238 -34) rotate(5) scale(1)">
+          <g fill="none" stroke="#1F1F1F" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 72V51h13v21M26 72V39h13v33M47 72V29h14v43" />
+            <path d="M5 39l13-9 11 1 16-15m-7 1 7-1-1 7" />
+            <circle cx="63" cy="13" r="11.5" />
+            <path stroke-width="1.85" d="M67.3 8.3c-1-1-2.3-1.6-4-1.6-2.1 0-3.9 1.1-3.9 3 0 4 7.6 2.5 7.6 6.5 0 1.9-1.8 3.1-4 3.1-1.9 0-3.4-.6-4.5-1.8M63.3 5.4v15.2" />
+          </g>
+        </g>
+      </g>
+      <g id="unpackai_primary_lockup_black_19">
+        <polygon points="215.04 21.47 216.45 37.95 201.65 41.58 215.04 21.47" />
+        <polygon points="312.24 64.75 334.67 52.87 332.99 81.64 293.68 115.02 294.02 37.31 306.67 62.96 308.53 66.72 312.24 64.75" />
+        <polygon points="354 38.01 334.94 48.11 310.33 61.16 294.06 28.18 293.68 27.42 336.77 10.13 336.84 10.25 337.12 10.7 354 38.01" />
+      </g>
+      <path id="unpackai_primary_lockup_black_23" aria-label="Original AI inscription" fill-rule="evenodd" d="M218.67 16L220.44 37L225.11 91.5L289.44 115.65L289.73 50.78L289.83 28.06ZM254.13 83.73 253.44 68.18 240.69 64.58 241.62 79.58 235.62 77.63 233.0 39.47 259.26 45.39 260.7 85.88 254.13 83.73ZM266.92 87.92 265.82 47.0 273.0 48.61 273.74 90.16 266.92 87.92ZM252.73 52.16 253.08 60.2 240.22 56.79 239.73 48.95 252.73 52.16Z" />
+    </g>
+  </g>
+</svg>

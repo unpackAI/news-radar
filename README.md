@@ -1,0 +1,83 @@
+# unpackAI News Radar
+
+[![An illustration of signals converging on the unpackAI News Radar](docs/media/radar_banner.svg)](https://news.unpackai.org/)
+
+**See what moved in AI, then go straight to the source.**
+
+unpackAI News Radar brings together lab announcements, software releases, research papers, and stories found by independent news trackers. When several outlets cover the same event, the Radar groups their coverage so you can scan the story once and follow the original reporting.
+
+[**Open the live Radar**](https://news.unpackai.org/) · [Try the JSON feed](https://news.unpackai.org/api/v1/feed) · [See where stories come from](#where-the-stories-come-from)
+
+[![The live Radar showing ranked headlines, publisher links, and language controls](docs/media/radar_dashboard.webp)](https://news.unpackai.org/)
+
+## Follow the signal
+
+- **Latest** is the chronological feed. **Top stories (24h)** is the daily shortlist. **Top Weekly News** is the seven-day view.
+- Discover coverage across English, Simplified Chinese, and Russian. The dashboard can translate visible headlines and summaries locally on the server, while every article link leads back to its publisher.
+- Build a newsletter, bot, or dashboard with the same story snapshot through a [versioned JSON feed](docs/feed_api.md).
+
+## How the Radar works
+
+```mermaid
+flowchart TB
+    Official["Official releases and papers"] --> Collect["Scheduled feed adapters"]
+    Discovery["News trackers and publishers"] --> Collect
+    Collect --> Merge["Group coverage and keep original links"]
+    Merge --> Store[("Publish a seven-day snapshot")]
+    Store --> Read["Dashboard with daily and weekly rankings"]
+    Store --> JSON["JSON feed for apps and bots"]
+```
+
+The Radar checks its sources in parallel at startup and waits five minutes after each check before starting the next one. It groups related articles, favors firsthand links when choosing a representative story, and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency.
+
+### When a source goes quiet
+
+The dashboard and API read the saved snapshot while refreshes run in the background. A failed source keeps its previously collected stories in the feed until they age out. The dashboard explains when coverage is delayed, and the API reports what happened in a stable status field.
+
+```mermaid
+flowchart TB
+    Read["Read the saved snapshot"] --> FullCheck{"All sources OK?"}
+    FullCheck -->|Yes| Full["200 · ok"]
+    FullCheck -->|No| SomeCheck{"Some coverage?"}
+    SomeCheck -->|Yes| Partial["200 · partial"]
+    SomeCheck -->|No| Saved{"Stories saved?"}
+    Saved -->|Yes| Cached["200 · cached"]
+    Saved -->|No| Missing["503 · unavailable"]
+```
+
+## Where the stories come from
+
+Official release feeds and research listings provide firsthand material. Independent trackers and newsrooms broaden discovery. Open a story to read the underlying article, release notes, or paper.
+
+| Feed | What it contributes |
+| --- | --- |
+| **Official releases** | Firsthand updates from [OpenAI News](https://openai.com/news/) and the official release feeds for [Codex](https://github.com/openai/codex/releases), [Claude Code](https://github.com/anthropics/claude-code/releases), [Qwen Code](https://github.com/QwenLM/qwen-code/releases), [vLLM](https://github.com/vllm-project/vllm/releases), and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). |
+| [**Hugging Face Daily Papers**](https://huggingface.co/papers) | A research discovery feed with links to the original arXiv papers. |
+| [**LearnPrompt AI News Radar**](https://github.com/LearnPrompt/ai-news-radar), [**Horizon**](https://github.com/thysrael/Horizon), [**AIHOT**](https://aihot.news/agent) | Independent AI news discovery and links to the underlying stories. |
+| [**OpenTrends**](https://opentrends.io/), [**Upcurrent**](https://upcurrent.dev/) | Trending stories, projects, and research. The feed includes [Upcurrent credit under CC BY 4.0](https://upcurrent.dev/terms/). |
+| [**Latent Space AINews**](https://latent.space/news/) | Newsletter stories and links surfaced through its [RSS feed](https://latent.space/feeds/news.xml). |
+| [**NewsNow**](https://github.com/newsnext/newsnow) | An upstream aggregator that connects the Radar to [IT Home](https://www.ithome.com/), [The Paper](https://www.thepaper.cn/), and [WallStreetCN](https://wallstreetcn.com/). |
+
+## Connect an app
+
+```sh
+curl -fsS https://news.unpackai.org/api/v1/feed
+```
+
+Each entry includes an article ID, headline, original link, publisher, timestamp, and source IDs. Use the article ID to recognize repeat deliveries. The [feed contract](docs/feed_api.md) covers response fields, source attribution, and what to do when coverage is delayed.
+
+## Run it locally
+
+Use Python 3.11 or newer and an internet connection. The dashboard is served directly from `public/`.
+
+```sh
+git clone https://github.com/unpackAI/news-radar.git
+cd news-radar
+python3 server.py
+```
+
+Open [localhost:8801](http://127.0.0.1:8801/). On the first run, stories appear as the initial check finishes.
+
+For the NewsNow adapter, run `docker compose -f newsnow_compose.yml up -d` with Docker Compose. For headline and summary translation, install Node.js 22 or newer and npm, then run `python3 install_translation_models.py`. This downloads the translation engine and Mozilla model packs to the ignored `.local/` folder.
+
+Run the tests with `python3 -B -m unittest discover`. See [Contributing](CONTRIBUTING.md) for adapter changes and [third-party notices](docs/third_party.md) for bundled assets and dependencies.
