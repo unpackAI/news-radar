@@ -14,7 +14,10 @@
 <body>
   <header class="masthead">
     <div class="frame masthead-inner">
-      <img class="brand" src="/assets/unpackai.svg" width="366" height="185" alt="unpackAI">
+      <div class="masthead-brand">
+        <img class="brand" src="/assets/unpackai.svg" width="366" height="185" alt="unpackAI">
+        <h1 class="masthead-title" data-label="title">AI News Radar</h1>
+      </div>
       <div class="refresh-tools">
         <time class="refresh-time" id="refresh-time" hidden></time>
         <div class="language-switcher" id="language-switcher">
@@ -38,13 +41,6 @@
   </header>
 
   <main>
-    <div class="intro">
-      <div class="frame">
-        <h1 data-label="title">AI News Radar</h1>
-        <p data-label="intro">The past seven days of AI news.</p>
-      </div>
-    </div>
-
     <div class="frame workspace">
       <aside class="sources" aria-labelledby="sources-heading">
         <h2 id="sources-heading" data-label="sources">Sources</h2>

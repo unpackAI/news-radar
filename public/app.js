@@ -337,8 +337,7 @@ function renderStories(append = false, visibleCount = pageSize) {
     resetTranslationQueue();
     displayedCount = 0;
     storyContainer.replaceChildren();
-    const count = countLabel(selection.length, ui.storyCount);
-    feedCount.textContent = view === "weekly" ? `${count} · ${ui.weeklyWindow}` : count;
+    feedCount.textContent = countLabel(selection.length, ui.storyCount);
   }
   const endIndex = Math.min(displayedCount + visibleCount, selection.length);
   showMore.hidden = selection.length <= endIndex;
