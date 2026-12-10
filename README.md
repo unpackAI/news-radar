@@ -28,9 +28,11 @@ flowchart TB
     Store --> JSON["JSON feed for apps and bots"]
 ```
 
-The Radar checks its sources in parallel at startup and waits five minutes after each check before starting the next one. It groups related articles, favors firsthand links when choosing a representative story, and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency.
+The Radar checks due sources in parallel at startup, then waits five minutes after each round. It checks AIHOT at most every 15 minutes, Upcurrent and NewsNow every 30 minutes, and LearnPrompt, Horizon, and Latent Space AINews hourly. [AIHOT limits](https://aihot.news/en/agent?tab=api) · [Upcurrent update schedule](https://upcurrent.dev/data.html) · [LearnPrompt workflow](https://github.com/LearnPrompt/ai-news-radar/blob/master/.github/workflows/update-news.yml)
 
-The dashboard shares article data across ranked views to keep downloads small. It shows the first stories as soon as the snapshot arrives and reuses completed translations as you browse.
+The dashboard shows saved stories as soon as the snapshot arrives and checks for a newer snapshot about every 30 seconds while the tab is open. Opening the dashboard, reloading the page, and reading the API all use the saved feed. The dashboard shares article data across ranked views and reuses completed translations as you browse.
+
+The Radar groups related articles, favors firsthand links when choosing a representative story, and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency.
 
 ### When a source goes quiet
 

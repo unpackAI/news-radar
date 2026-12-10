@@ -12,7 +12,15 @@ from stories import canonical_url, group_stories, read_timestamp
 
 
 WINDOW_DAYS = 7
-AIHOT_MIN_INTERVAL = timedelta(seconds=60)
+SOURCE_MIN_INTERVALS = {
+    # A full AIHOT check can request 20 pages. Leave headroom under 150 requests/hour.
+    "aihot": timedelta(minutes=15),
+    "upcurrent": timedelta(minutes=30),
+    "newsnow": timedelta(minutes=30),
+    "learnprompt": timedelta(hours=1),
+    "horizon": timedelta(hours=1),
+    "ainews": timedelta(hours=1),
+}
 
 
 def file_revision(stat):
@@ -164,7 +172,8 @@ class NewsStore:
             for source in self.sources:
                 previous = old["sources"].get(source, {})
                 last_attempt = read_timestamp(previous.get("last_attempt"))
-                if source == "aihot" and last_attempt and timedelta(0) <= now - last_attempt < AIHOT_MIN_INTERVAL:
+                interval = SOURCE_MIN_INTERVALS.get(source)
+                if interval and last_attempt and now - last_attempt < interval:
                     status[source] = previous
                     continue
                 last_success = read_timestamp(previous.get("last_success"))

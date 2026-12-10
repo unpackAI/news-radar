@@ -173,25 +173,6 @@ html[dir="rtl"] .masthead-title { letter-spacing: normal; }
   color: var(--muted);
   font: .75rem/1.4 var(--mono);
 }
-.refresh-button {
-  min-height: 2.75rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: .55rem;
-  padding: .55rem .95rem;
-  color: var(--white);
-  background: var(--blue);
-  border: 1px solid transparent;
-  border-radius: .375rem;
-  font-weight: 700;
-  transition: background 160ms var(--ease);
-}
-.refresh-button:not(:disabled):hover { background: var(--blue-dark); }
-.refresh-button:not(:disabled):active { transform: translateY(1px); }
-.refresh-button:disabled { cursor: wait; background: var(--blue-dark); }
-.refresh-button svg { width: 1.05rem; height: 1.05rem; }
-.refresh-button:disabled svg { animation: refresh-turn 1s linear infinite; }
 
 .workspace {
   display: grid;
@@ -433,8 +414,6 @@ html[dir="rtl"] :is(.story-arrow, .connect-app svg, .story-reports:not([open]) s
 .footer-links a:hover { color: var(--blue-dark); }
 .source-credit { margin-block: .2rem; }
 
-@keyframes refresh-turn { to { transform: rotate(1turn); } }
-
 @media (max-width: 49rem) {
   .workspace { grid-template-columns: minmax(0, 1fr); gap: .75rem; padding-top: 1.05rem; }
   .sources { order: 0; }
@@ -463,8 +442,7 @@ html[dir="rtl"] :is(.story-arrow, .connect-app svg, .story-reports:not([open]) s
   .brand { width: 5.75rem; }
   .refresh-tools { gap: .25rem .6rem; flex-wrap: wrap; justify-content: flex-end; }
   .language-list { max-block-size: min(28.5rem, calc(100dvh - 7.25rem)); }
-  .refresh-button { padding-inline: .65rem; font-size: .95rem; }
-  .refresh-time { order: 2; flex-basis: 100%; text-align: end; font-size: .69rem; }
+  .refresh-time { text-align: end; font-size: .69rem; }
   .story { grid-template-columns: 3.25rem minmax(0, 1fr); padding-inline-end: 1.35rem; gap: .5rem; }
   .story-title { font-size: 1.05rem; }
   .story-arrow { width: .85rem; height: .85rem; }
@@ -479,7 +457,6 @@ html[dir="rtl"] :is(.story-arrow, .connect-app svg, .story-reports:not([open]) s
   .brand { width: 4.9rem; }
   .refresh-tools { gap: .2rem .35rem; }
   .language-trigger { padding-inline: .4rem; font-size: .85rem; }
-  .refresh-button { padding-inline: .4rem; gap: .25rem; font-size: .875rem; }
   .view-switch { gap: 0 .55rem; }
   .view-option { font-size: .87rem; }
 }

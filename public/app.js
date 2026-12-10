@@ -31,7 +31,6 @@ const feedHeading = document.querySelector("#feed-heading");
 const feedCount = document.querySelector("#feed-count");
 const statusLine = document.querySelector("#feed-status");
 const translationStatus = document.querySelector("#translation-status");
-const refreshButton = document.querySelector("#refresh");
 const refreshTime = document.querySelector("#refresh-time");
 const languageSwitcher = document.querySelector("#language-switcher");
 const languageTrigger = document.querySelector("#language-trigger");
@@ -53,7 +52,6 @@ let hasFeed = false;
 let checkedAt = null;
 let feedNotice = "loading";
 let refreshing = false;
-let requestingRefresh = false;
 let scheduledSnapshots = true;
 let feedRequest = null;
 let feedPollTimer;
@@ -389,9 +387,8 @@ function renderInitialStories() {
 }
 
 function showFeedState() {
-  const busy = refreshing || requestingRefresh;
   const hasStories = storiesByView.latest.length > 0;
-  const checking = feedNotice === "unavailable" && !hasStories && busy;
+  const checking = feedNotice === "unavailable" && !hasStories && refreshing;
   const recovery = hasStories ? ui.previous : ui.retry;
   const messages = {
     loading: ui.loading,
@@ -399,15 +396,12 @@ function showFeedState() {
     cached: ui.cached,
     unavailable: checking ? ui.checking : `${ui.unavailable} ${recovery}`,
     unreachable: `${ui.feedFailed} ${recovery}`,
-    refresh_failed: `${ui.refreshFailed} ${recovery}`,
   };
   const message = messages[feedNotice] ?? "";
   statusLine.hidden = !message;
   if (statusLine.textContent !== message) statusLine.textContent = message;
   statusLine.dataset.tone = message && feedNotice !== "loading" && !checking ? "warning" : "";
   storyContainer.setAttribute("aria-busy", String(feedNotice === "loading" || checking));
-  refreshButton.disabled = busy || feedNotice === "loading";
-  refreshButton.querySelector("span").textContent = busy ? ui.refreshing : ui.refresh;
   refreshTime.hidden = !checkedAt;
   if (checkedAt) {
     refreshTime.dateTime = checkedAt.toISOString();
@@ -523,7 +517,7 @@ function showSnapshot(payload) {
 
 function scheduleFeedRead() {
   clearTimeout(feedPollTimer);
-  if (scheduledSnapshots && !requestingRefresh && !document.hidden) {
+  if (scheduledSnapshots && !document.hidden) {
     feedPollTimer = setTimeout(loadFeed, refreshing ? activeFeedPollInterval : feedPollInterval);
   }
 }
@@ -557,28 +551,6 @@ function loadFeed() {
     });
   }
   return feedRequest;
-}
-
-async function requestFeedRefresh() {
-  if (refreshButton.disabled) return;
-  requestingRefresh = true;
-  showFeedState();
-  clearTimeout(feedPollTimer);
-  try {
-    if (feedRequest) await feedRequest;
-    if (scheduledSnapshots) {
-      const response = await fetch("/api/feed/refresh", { method: "POST", signal: AbortSignal.timeout(feedRequestTimeout) });
-      if (response.status !== 202) throw new Error("Refresh request failed");
-    }
-    await loadFeed();
-  } catch {
-    feedNotice = "refresh_failed";
-    snapshotTag = null;
-  } finally {
-    requestingRefresh = false;
-    showFeedState();
-    scheduleFeedRead();
-  }
 }
 
 function setView(next) {
@@ -723,10 +695,9 @@ showMore.addEventListener("click", () => {
   renderStories(true)?.querySelector("a[href]")?.focus();
 });
 
-refreshButton.addEventListener("click", requestFeedRefresh);
 document.addEventListener("visibilitychange", () => {
   clearTimeout(feedPollTimer);
-  if (!document.hidden && scheduledSnapshots && !requestingRefresh) void loadFeed();
+  if (!document.hidden && scheduledSnapshots) void loadFeed();
 });
 buildLanguageMenu();
 applyLanguage();
