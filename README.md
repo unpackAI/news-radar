@@ -8,7 +8,7 @@ unpackAI News Radar brings together lab announcements, software releases, resear
 
 [**Open the live Radar**](https://news.unpackai.org/) · [Try the JSON feed](https://news.unpackai.org/api/v1/feed) · [See where stories come from](#where-the-stories-come-from)
 
-[![The live Radar with its title in the top bar, the ten-language flag menu open, and Connect App beside the feed](docs/media/radar_dashboard.webp)](https://news.unpackai.org/)
+[![The live Radar with its title in the top bar, the ten-language flag menu open, and Connect App and GitHub beside the feed](docs/media/radar_dashboard.webp)](https://news.unpackai.org/)
 
 ## Follow the signal
 
