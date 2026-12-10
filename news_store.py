@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
 from time import monotonic
-from stories import canonical_url, group_stories, read_timestamp
+from stories import GITHUB_STAR_FIELDS, GITHUB_STAR_FRESHNESS, canonical_url, group_stories, read_timestamp
 
 
 WINDOW_DAYS = 7
@@ -16,6 +16,7 @@ SOURCE_MIN_INTERVALS = {
     # A full AIHOT check can request 20 pages. Leave headroom under 150 requests/hour.
     "aihot": timedelta(minutes=15),
     "upcurrent": timedelta(minutes=30),
+    "github_activity": timedelta(minutes=30),
     "newsnow": timedelta(minutes=30),
     "learnprompt": timedelta(hours=1),
     "horizon": timedelta(hours=1),
@@ -50,6 +51,7 @@ def snapshot_expiry(saved, now):
     day = timedelta(days=1)
     for item in saved["items"]:
         consider(item.get("published_at"), (day, week))
+        consider(item.get("github_stars_checked_at"), (GITHUB_STAR_FRESHNESS,))
         related = item.get("related_reports", ())
         if isinstance(related, (list, tuple)):
             for report in related:
@@ -153,6 +155,10 @@ class NewsStore:
             if item.get("time_basis") == "observed" and previous.get("time_basis") != "observed" and previous:
                 stored["time_basis"] = previous.get("time_basis")
                 stored["time_precision"] = previous.get("time_precision")
+                if (source == "upcurrent" and item.get("kind") == "trend"
+                        and item.get("github_repo") and previous.get("kind") == "article"):
+                    stored = {key: value for key, value in previous.items() if key not in GITHUB_STAR_FIELDS}
+                    stored.update((key, value) for key, value in item.items() if key in GITHUB_STAR_FIELDS)
             if report_links:
                 stored["related_reports"] = list(report_links.values())
             else:

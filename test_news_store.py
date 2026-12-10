@@ -147,7 +147,7 @@ class NewsStoreTests(TestCase):
             calls.append((source, now))
             return [article(source, source, timedelta(hours=1))]
 
-        sources = {**SOURCES, "upcurrent": "Upcurrent", "releases": "Official Releases",
+        sources = {**SOURCES, "upcurrent": "Upcurrent", "releases": "Official Releases", "github_activity": "GitHub Projects",
                    "newsnow": "NewsNow", "ainews": "Latent Space AINews"}
         store = NewsStore(self.cache, sources, fetch)
         store.refresh(NOW)
@@ -157,11 +157,27 @@ class NewsStoreTests(TestCase):
             self.assertEqual(snapshot["status"], "ok")
             self.assertEqual(len(snapshot["items"]), len(sources))
 
-        for source, interval in {"releases": 5, "aihot": 15, "upcurrent": 30, "newsnow": 30,
+        for source, interval in {"releases": 5, "aihot": 15, "upcurrent": 30, "newsnow": 30, "github_activity": 30,
                                  "learnprompt": 60, "horizon": 60, "ainews": 60}.items():
             with self.subTest(source=source):
                 self.assertEqual([stamp for fetched, stamp in calls if fetched == source],
                                  [NOW + timedelta(minutes=minutes) for minutes in range(0, 61, interval)])
+
+    def test_upcurrent_growth_observation_preserves_existing_dated_article(self):
+        base = {**article("upcurrent", "Editorial headline", timedelta(hours=1)),
+                "url": "https://github.com/official/project", "kind": "article", "time_basis": "published",
+                "github_repo": "official/project", "github_stars_gained_24h": 25}
+        incoming = [base]
+        store = NewsStore(self.cache, {"upcurrent": "Upcurrent"}, lambda *_args, **_options: incoming)
+        store.refresh(NOW)
+        later = NOW + timedelta(minutes=30)
+        incoming[:] = [{**base, "title": "Trending owner/project", "kind": "trend", "time_basis": "observed",
+                        "published_at": later.isoformat(), "github_stars": 200, "github_stars_checked_at": later.isoformat()}]
+        incoming[0].pop("github_stars_gained_24h")
+        result = store.refresh(later)["top_stories"][0]
+        self.assertEqual((result["title"], result["published_at"]), (base["title"], base["published_at"]))
+        self.assertEqual(result["github_stars"], 200)
+        self.assertNotIn("github_stars_gained_24h", result)
 
     def test_related_coverage_groups_story_and_counts_independent_publishers(self):
         first = {
@@ -484,6 +500,136 @@ class NewsStoreTests(TestCase):
         later = store.refresh(NOW + timedelta(seconds=1))
         self.assertNotIn("cutoff", [item["title"] for item in later["top_weekly_stories"]])
         self.assertNotIn("cutoff", self.cache.read_text())
+
+    def test_github_growth_ranks_each_period_independently_of_total_stars(self):
+        def release(repo, title, stars, day, week):
+            return {
+                **article("github_activity", repo, timedelta(hours=1)),
+                "title": title, "url": f"https://github.com/example/{repo}/releases/tag/v1",
+                "is_primary": True, "kind": "article", "github_repo": f"example/{repo}",
+                "github_stars": stars, "github_stars_checked_at": NOW.isoformat(),
+                "github_stars_gained_24h": day, "github_stars_gained_7d": week,
+            }
+
+        items = [
+            release("mature", "Established parsing library", 90000, 0, 0),
+            release("today", "Dataset explorer", 300, 300, 300),
+            release("this-week", "Inference toolkit", 1000, 40, 600),
+        ]
+        result = NewsStore(self.cache, {"github_activity": "GitHub Releases"},
+                           lambda *_args, **_kwargs: items).refresh(NOW)
+        self.assertEqual([item["title"] for item in result["top_stories"]],
+                         ["Dataset explorer", "Inference toolkit", "Established parsing library"])
+        self.assertEqual([item["title"] for item in result["top_weekly_stories"]],
+                         ["Inference toolkit", "Dataset explorer", "Established parsing library"])
+
+    def test_github_growth_follows_grouped_release_without_overriding_corroboration(self):
+        sources = {"github_activity": "GitHub Releases", "upcurrent": "Upcurrent", "horizon": "Horizon"}
+        age = timedelta(hours=1)
+        repo_url = "https://github.com/Team/New-Toolkit"
+        release_url = repo_url + "/releases/tag/v1"
+        table = {
+            "github_activity": [{
+                **article("github_activity", "Unicode toolkit", age), "url": release_url,
+                "kind": "article", "is_primary": True,
+            }],
+            "upcurrent": [{
+                **article("upcurrent", "Developer tools chart", age), "url": repo_url,
+                "kind": "trend", "time_basis": "observed", "github_repo": "team/new-toolkit",
+                "github_stars": 9000, "github_stars_gained_24h": 5000,
+                "github_stars_checked_at": NOW.isoformat(),
+            }],
+            "horizon": [{
+                **article("horizon", "Unicode toolkit", age), "url": release_url + "?utm_source=horizon",
+            }, {
+                **article("horizon", "Computer vision paper", age),
+                "url": "https://openai.com/vision", "related_reports": [{
+                    **article("horizon", "Computer vision paper coverage", age), "url": "https://news.example/vision",
+                }],
+            }],
+        }
+        result = NewsStore(self.cache, sources, lambda source, *_args, **_kwargs: table[source]).refresh(NOW)
+        daily = result["top_stories"]
+        weekly = result["top_weekly_stories"]
+        self.assertEqual([item["title"] for item in daily], ["Computer vision paper", "Unicode toolkit"])
+        self.assertEqual([item["title"] for item in weekly], ["Computer vision paper", "Unicode toolkit"])
+        self.assertEqual(daily[1]["rank_score"], 8.917)
+        self.assertEqual(weekly[1]["rank_score"], 6.988)
+        self.assertEqual(daily[1]["url"], release_url)
+        self.assertEqual(daily[1]["reports"][0]["source_ids"], ["github_activity", "horizon"])
+        self.assertEqual(daily[1]["github_stars_gained_24h"], 5000)
+        self.assertNotIn("github_stars_gained_7d", daily[1])
+
+    def test_github_growth_survives_another_preferred_report_and_newer_total(self):
+        release_url = "https://github.com/team/agent-sdk/releases/tag/v1"
+        launch_url = "https://openai.com/index/agent-sdk/"
+        measured_at = (NOW - timedelta(minutes=20)).isoformat()
+        release = {
+            **article("github_activity", "Agent SDK enters general availability", timedelta(minutes=40)),
+            "url": release_url, "kind": "article", "is_primary": True,
+            "github_repo": "team/agent-sdk", "github_stars": 5000,
+            "github_stars_checked_at": measured_at, "github_stars_gained_24h": 800, "github_stars_gained_7d": 1600,
+        }
+        table = {
+            "github_activity": [release],
+            "upcurrent": [{
+                **article("upcurrent", "Agent SDK", timedelta(minutes=10)),
+                "url": "https://github.com/team/agent-sdk", "kind": "trend", "time_basis": "observed",
+                "github_repo": "team/agent-sdk", "github_stars": 6100, "github_stars_checked_at": NOW.isoformat(),
+            }],
+            "horizon": [{
+                **article("horizon", "Agent SDK is now generally available", timedelta(minutes=30)),
+                "url": launch_url, "is_primary": True, "related_reports": [release],
+            }],
+        }
+        sources = {"github_activity": "GitHub Releases", "upcurrent": "Upcurrent", "horizon": "Horizon"}
+        result = NewsStore(self.cache, sources, lambda source, *_args, **_kwargs: table[source]).refresh(NOW)
+        self.assertEqual(len(result["top_stories"]), 1)
+        story = result["top_stories"][0]
+        self.assertEqual(story["url"], launch_url)
+        self.assertEqual({report["url"] for report in story["reports"]}, {launch_url, release_url})
+        self.assertEqual(story["github_stars"], 5000)
+        self.assertEqual(story["github_stars_gained_24h"], 800)
+        self.assertEqual(story["github_stars_gained_7d"], 1600)
+        self.assertEqual(story["github_stars_checked_at"], measured_at)
+
+    def test_github_growth_ignores_untrusted_invalid_and_expired_metrics(self):
+        sources = {"github_activity": "GitHub Releases", "horizon": "Horizon"}
+        age = timedelta(hours=1)
+        variants = [
+            ("horizon", "Untrusted source", {"github_stars_gained_24h": 500}),
+            ("github_activity", "Mismatched project", {"github_repo": "team/unrelated"}),
+            ("github_activity", "Future metrics", {"github_stars_checked_at": (NOW + age).isoformat()}),
+            ("github_activity", "Expired metrics", {"github_stars_checked_at": (NOW - 3 * age).isoformat()}),
+            ("github_activity", "Invalid count", {"github_stars": True}),
+            ("github_activity", "Invalid gains", {"github_stars_gained_24h": True, "github_stars_gained_7d": 501}),
+        ]
+        items = [{
+            **article(source, title, age), "url": f"https://github.com/team/project-{index}",
+            "is_primary": True, "github_repo": f"team/project-{index}", "github_stars": 500,
+            "github_stars_gained_24h": 300, "github_stars_checked_at": NOW.isoformat(), **changes,
+        } for index, (source, title, changes) in enumerate(variants)]
+        self.cache.write_text(json.dumps({"items": items, "sources": {}}))
+        result = NewsStore(self.cache, sources, lambda *_: []).read_snapshot(NOW)
+        self.assertEqual({item["rank_score"] for item in result["top_stories"]}, {6.917})
+        self.assertEqual({item["rank_score"] for item in result["top_weekly_stories"]}, {6.988})
+        for item in result["items"]:
+            self.assertNotIn("github_stars_gained_24h", item)
+            self.assertNotIn("github_stars_gained_7d", item)
+
+    def test_github_growth_expires_from_saved_snapshot(self):
+        item = {
+            **article("github_activity", "New compiler", timedelta(hours=1)),
+            "url": "https://github.com/team/compiler", "is_primary": True,
+            "github_repo": "team/compiler", "github_stars": 1000, "github_stars_gained_24h": 1000,
+            "github_stars_checked_at": (NOW - timedelta(hours=2, seconds=-10)).isoformat(),
+        }
+        self.cache.write_text(json.dumps({"items": [item], "sources": {}}))
+        store = NewsStore(self.cache, {"github_activity": "GitHub Releases"}, lambda *_: [])
+        self.assertEqual(store.read_snapshot(NOW)["top_stories"][0]["rank_score"], 8.917)
+        expired = store.read_snapshot(NOW + timedelta(seconds=11))["top_stories"][0]
+        self.assertEqual(expired["rank_score"], 6.916)
+        self.assertNotIn("github_stars_gained_24h", expired)
 
     def test_seen_again_without_a_publication_time_does_not_become_newer(self):
         def fetch(source, now, **kwargs):

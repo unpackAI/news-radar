@@ -15,6 +15,7 @@ from feeds import FeedError, PartialFeedError, clean_text, download, get_json, n
 SOURCES = {"upcurrent": "Upcurrent", "newsnow": "NewsNow", "ainews": "Latent Space AINews"}
 UPCURRENT_URL = "https://upcurrent.dev/data/api/today.json"
 UPCURRENT_CREDIT = {"name": "Upcurrent", "url": "https://upcurrent.dev/", "license": "CC BY 4.0"}
+GITHUB_REPOSITORY = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_.-]{1,100}")
 NEWSNOW_URL = "http://127.0.0.1:4444/api/s"
 NEWSNOW_LOCAL_TIME = ZoneInfo("Asia/Shanghai")
 # Leave time for NewsNow to return a result after its own 10-second upstream wait.
@@ -37,25 +38,68 @@ def dictionaries(value):
     return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
 
 
+def upcurrent_github_repos(value, snapshot, now):
+    if snapshot is None or snapshot > now:
+        return {}
+    repositories = {}
+    for entry in dictionaries(value):
+        repo, stars = entry.get("repo"), entry.get("stars")
+        if not isinstance(repo, str) or not GITHUB_REPOSITORY.fullmatch(repo) or repo.endswith(("/.", "/..")):
+            continue
+        if type(stars) is not int or stars < 0:
+            continue
+        metadata = {
+            "github_repo": repo,
+            "github_stars": stars,
+            "github_stars_checked_at": snapshot.isoformat(),
+        }
+        gain = entry.get("d24")
+        if entry.get("est") is False and type(gain) is int and gain >= 0:
+            metadata["github_stars_gained_24h"] = gain
+        repositories.setdefault(repo.casefold(), (entry, metadata))
+    return repositories
+
+
 def fetch_upcurrent(now):
     data = get_json(UPCURRENT_URL, timeout=7)
     if not isinstance(data, dict) or not isinstance(data.get("rising"), list):
         raise FeedError("Expected the Upcurrent rising list")
     about = data.get("about") or {}
     snapshot = parse_time(about.get("updated")) if isinstance(about, dict) else None
+    github_repos = upcurrent_github_repos(data.get("github"), snapshot, now)
     records = []
+    github_seen = set()
+    github_listed = set()
 
     def add(entry, title, kind, *, publisher="", summary="", observed=None):
+        url = entry.get("url")
+        github_key = None
+        if github_repos and original_host(url) in {"github.com", "www.github.com"}:
+            path = urlsplit(url).path.removesuffix("/").removeprefix("/")
+            github_key = path.casefold()
+        github_data = github_repos.get(github_key)
+        if github_data:
+            _, metadata = github_data
+            github_listed.add(github_key)
+            if github_key in github_seen:
+                return
+            url = f"https://github.com/{metadata['github_repo']}"
         explicit_date = parse_time(entry.get("at"))
         item = news_item(
-            "upcurrent", now, title=title, url=entry.get("url"), summary=summary,
+            "upcurrent", now, title=title, url=url, summary=summary,
             published=explicit_date or observed, publisher=publisher, score=entry.get("score"),
         )
         if item is not None:
             item.update(kind=kind, credit=UPCURRENT_CREDIT)
+            if github_data:
+                item.update(metadata)
+                github_seen.add(github_key)
             if explicit_date is None:
                 item["time_basis"] = "observed"
             records.append(item)
+
+    for entry in dictionaries(data.get("headlines")):
+        add(entry, entry.get("t"), "article", publisher=entry.get("src"))
 
     changes = data.get("freeChanges")
     if isinstance(changes, dict):
@@ -67,10 +111,15 @@ def fetch_upcurrent(now):
                 direction = "added to" if change == "added" else "removed from"
                 add(entry, f"{name} {direction} {provider}’s free catalog", "trend", publisher=provider)
 
-    for entry in dictionaries(data.get("headlines")):
-        add(entry, entry.get("t"), "article", publisher=entry.get("src"))
     for entry in dictionaries(data["rising"]):
         add(entry, entry.get("name"), "trend", summary=entry.get("desc"), observed=snapshot)
+    for github_key, (entry, metadata) in github_repos.items():
+        # A dated listing outside the news window stays out even if the repo is still trending.
+        if github_key in github_listed or metadata.get("github_stars_gained_24h", 0) <= 0:
+            continue
+        repo = metadata["github_repo"]
+        add({"url": f"https://github.com/{repo}", "score": entry.get("score")}, repo, "trend",
+            publisher="GitHub", summary=entry.get("desc"), observed=snapshot)
     return records
 
 

@@ -86,6 +86,11 @@ PRIMARY_HOSTS = {
     "anthropic.com", "platform.claude.com", "openai.com", "developers.openai.com",
     "blog.google", "deepmind.google", "api-docs.deepseek.com", "qwen.ai", "kimi.com",
 }
+GITHUB_STAR_FRESHNESS = timedelta(hours=2)
+GITHUB_REPOSITORY_PATH = re.compile(r"/([a-z0-9-]+/[a-z0-9_.-]+)(?:/releases/tag/.+)?", re.I | re.ASCII)
+GITHUB_STAR_SOURCES = {"github_activity", "upcurrent"}
+GITHUB_STAR_GAINS = ("github_stars_gained_24h", "github_stars_gained_7d")
+GITHUB_STAR_FIELDS = {"github_repo", "github_stars", "github_stars_checked_at", *GITHUB_STAR_GAINS}
 
 
 def canonical_url(url):
@@ -392,7 +397,40 @@ def first_hand(report):
     return bool(report.get("is_primary")) or urlsplit(report["url"]).hostname in PRIMARY_HOSTS
 
 
-def score_story(evidence, now, window):
+def github_repository(url):
+    if not url.startswith("https://github.com/"):
+        return None
+    match = GITHUB_REPOSITORY_PATH.fullmatch(urlsplit(url).path)
+    return match.group(1).casefold() if match else None
+
+
+def collect_github_stars(records, now):
+    observations = {}
+    earliest = now - GITHUB_STAR_FRESHNESS
+    for (source, key), report in records.items():
+        if source not in GITHUB_STAR_SOURCES or "github_stars_checked_at" not in report:
+            continue
+        observed_at = read_timestamp(report["github_stars_checked_at"])
+        stars = report.get("github_stars")
+        repo = report.get("github_repo")
+        if (observed_at is None or not earliest <= observed_at <= now or type(stars) is not int
+                or stars < 0 or not isinstance(repo, str) or repo.casefold() != github_repository(key)):
+            continue
+        gains = {field: count for field in GITHUB_STAR_GAINS
+                 if type(count := report.get(field)) is int and 0 <= count <= stars}
+        # Prefer measured windows while keeping the totals and gains from one observation.
+        quality = (len(gains), observed_at, source == "github_activity")
+        repo_key = repo.casefold()
+        previous = observations.get(repo_key)
+        if previous is None or quality > previous[0]:
+            observations[repo_key] = quality, {
+                "github_repo": repo, "github_stars": stars,
+                "github_stars_checked_at": observed_at.isoformat(), **gains,
+            }
+    return {repo: observation for repo, (_, observation) in observations.items()}
+
+
+def score_story(evidence, now, window, github_gain=0):
     cutoff = now - window
     recent = [(stamp, report) for stamp, report in evidence if cutoff <= stamp <= now]
     if not recent:
@@ -401,7 +439,9 @@ def score_story(evidence, now, window):
     publishers = {publisher_identity(report) for _, report in recent}
     original = any(first_hand(report) for _, report in recent)
     age = now - max(stamp for stamp, _ in recent)
-    score = 3 * min(len(publishers), 5) + 2 * original + 2 * (1 - age / window)
+    # Even the fastest growing project earns less than one independent publisher.
+    growth = 2 * min(github_gain, 1000) / 1000
+    score = 3 * min(len(publishers), 5) + 2 * original + 2 * (1 - age / window) + growth
     return round(score, 3)
 
 
@@ -495,6 +535,7 @@ def group_stories(records, source_order, now, weekly_window):
     top_stories = []
     top_weekly_stories = []
     daily_window = timedelta(hours=24)
+    github_stars = collect_github_stars(records, now)
     for event in events:
         keys = sorted(event["urls"])
         primary = [best_original[key] for key in keys if key in best_original]
@@ -528,7 +569,7 @@ def group_stories(records, source_order, now, weekly_window):
         newest = max(evidence or reports, key=lambda report: report["published_at"])
         publishers = {publisher_identity(report) for report in editorial}
         item = {
-            **best,
+            **{field: value for field, value in best.items() if field not in GITHUB_STAR_FIELDS},
             "published_at": newest["published_at"],
             "time_precision": newest.get("time_precision"),
             "time_basis": newest.get("time_basis"),
@@ -541,13 +582,17 @@ def group_stories(records, source_order, now, weekly_window):
             "publisher_count": len(publishers),
         }
         item.pop("related_reports", None)
+        if github_stars:
+            repos = {repo for key in keys if (repo := github_repository(key))}
+            if len(repos) == 1:
+                item.update(github_stars.get(repos.pop(), {}))
         if item.get("kind") not in {"digest", "trend"}:
             timed_evidence = [
                 (read_timestamp(report["published_at"]), report)
                 for report in evidence if report.get("time_precision") != "day"
             ]
-            daily_score = score_story(timed_evidence, now, daily_window)
-            weekly_score = score_story(timed_evidence, now, weekly_window)
+            daily_score = score_story(timed_evidence, now, daily_window, item.get("github_stars_gained_24h", 0))
+            weekly_score = score_story(timed_evidence, now, weekly_window, item.get("github_stars_gained_7d", 0))
             if daily_score is not None:
                 item["rank_score"] = daily_score
                 top_stories.append(item)

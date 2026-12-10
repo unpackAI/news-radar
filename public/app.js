@@ -64,13 +64,18 @@ function element(tag, className, text) {
   return node;
 }
 
-function countLabel(count, forms) {
+function countLabel(count, forms, numberFormat = formats.number) {
   const word = forms[formats.plural.select(count)] ?? forms.other;
-  return `${formats.number.format(count)}${ui.countSeparator}${word}`;
+  return `${numberFormat.format(count)}${ui.countSeparator}${word}`;
 }
 
 function sourceLabel(source) {
   return ui.sourceLabels[source.id] ?? source.name;
+}
+
+function sourceLabelInList(name) {
+  // Keep mixed-script source names together next to separators and counts in RTL.
+  return ui.dir === "rtl" ? `\u2068${name}\u2069` : name;
 }
 
 function sourceButton(id, name, count, status, lastSuccess) {
@@ -107,7 +112,7 @@ function showSources() {
     const count = source.id === "all" ? stories.length : counts.get(source.id) ?? 0;
     const name = sourceNames.get(source.id) ?? source.name;
     sourceList.append(sourceButton(source.id, name, count, source.status, source.last_success));
-    sourceSelect.add(new Option(`${name} · ${formats.number.format(count)}`, source.id));
+    sourceSelect.add(new Option(`${sourceLabelInList(name)} · ${formats.number.format(count)}`, source.id));
   }
   sourceSelect.value = sourceFilter;
 }
@@ -161,6 +166,17 @@ function showRelatedReports(node, item, mainUrl) {
   details.querySelector("summary span").textContent = countLabel(total, digest ? ui.originalCount : ui.reportCount);
 }
 
+function showGitHubStarGrowth(node, item) {
+  const weeklyGain = item.github_stars_gained_7d;
+  const showWeeklyGain = view === "weekly" && Number.isSafeInteger(weeklyGain) && weeklyGain > 0;
+  const gain = showWeeklyGain ? weeklyGain : item.github_stars_gained_24h;
+  if (!Number.isSafeInteger(gain) || gain <= 0) return;
+
+  const count = countLabel(gain, ui.starCount, formats.signedNumber);
+  const period = showWeeklyGain ? ui.starPeriods.week : ui.starPeriods.day;
+  node.querySelector(".story-meta").append(element("span", "story-stars", `${count} / ${period}`));
+}
+
 function storyNode(item, published) {
   const node = storyTemplate.content.firstElementChild.cloneNode(true);
   const time = node.querySelector(".story-time");
@@ -194,8 +210,10 @@ function storyNode(item, published) {
   }
 
   node.querySelector(".publisher").textContent = item.publisher || "";
-  node.querySelector(".radars").textContent = item.source_ids.map(id => sourceNames.get(id)).filter(Boolean).join(" / ");
+  node.querySelector(".radars").textContent = item.source_ids
+    .map(id => sourceNames.get(id)).filter(Boolean).map(sourceLabelInList).join(" / ");
   node.querySelector(".story-kind").textContent = Object.hasOwn(ui.kinds, item.kind) ? ui.kinds[item.kind] : "";
+  showGitHubStarGrowth(node, item);
 
   if (typeof item.summary === "string") {
     const summary = item.summary.trim();
