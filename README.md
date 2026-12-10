@@ -22,6 +22,7 @@ unpackAI News Radar brings together lab announcements, software releases, resear
 flowchart TB
     Official["Official releases and papers"] --> Collect["Scheduled feed adapters"]
     Discovery["News trackers and publishers"] --> Collect
+    GitHub["GitHub repositories, releases, and star counts"] --> Collect
     Collect --> Merge["Group coverage and keep original links"]
     Merge --> Store[("Publish a seven-day snapshot")]
     Store --> JSON["JSON feed for apps and bots"]
@@ -31,11 +32,17 @@ flowchart TB
     Languages --> Read
 ```
 
-The Radar checks due sources in parallel at startup, then waits five minutes after each round. It checks AIHOT at most every 15 minutes, Upcurrent and NewsNow every 30 minutes, and LearnPrompt, Horizon, and Latent Space AINews hourly. [AIHOT limits](https://aihot.news/en/agent?tab=api) · [Upcurrent update schedule](https://upcurrent.dev/data.html) · [LearnPrompt workflow](https://github.com/LearnPrompt/ai-news-radar/blob/master/.github/workflows/update-news.yml)
+The Radar checks due sources in parallel at startup, then waits five minutes after each round. It checks AIHOT at most every 15 minutes, Upcurrent, NewsNow, and GitHub Projects every 30 minutes, and LearnPrompt, Horizon, and Latent Space AINews hourly. [AIHOT limits](https://aihot.news/en/agent?tab=api) · [Upcurrent update schedule](https://upcurrent.dev/data.html) · [LearnPrompt workflow](https://github.com/LearnPrompt/ai-news-radar/blob/master/.github/workflows/update-news.yml)
 
 The dashboard shows saved stories as soon as the snapshot arrives and checks for a newer version about every 30 seconds while the tab is open. A background worker prepares headlines first, then summaries and related report titles. It saves the results on disk for reuse across visitors and server restarts.
 
 The Radar groups related articles using original links and details that identify the same event. It can match cross-language coverage of IPO filings, TIME's Person of the Year, and plans for mobile AI devices with the same credited original publisher. It favors firsthand links when choosing a representative story and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency. Expand a story's related reports for the other publishers' links.
+
+### GitHub Projects
+
+Select **GitHub Projects** to see releases and new repositories from [16 watched AI teams](github_activity.py), including [Xiaomi MiMo](https://github.com/XiaomiMiMo). Each check uses [repository search](https://docs.github.com/en/rest/search/search#search-repositories), [public organization events](https://docs.github.com/en/rest/activity/events#list-public-organization-events), and [direct release feeds](github_release_feeds.py) for key projects. GitHub can publish organization events after the corresponding release appears.
+
+The Radar saves star counts on disk. Measured changes over 24 hours or seven days give a project a bounded boost in the matching ranking. The daily view can also use measured growth from [Upcurrent](https://upcurrent.dev/data.html).
 
 ### When a source goes quiet
 
@@ -59,6 +66,7 @@ Official release feeds and research listings provide firsthand material. Indepen
 | Feed | What it contributes |
 | --- | --- |
 | **Official releases** | Firsthand updates from [OpenAI News](https://openai.com/news/) and the official release feeds for [Codex](https://github.com/openai/codex/releases), [Claude Code](https://github.com/anthropics/claude-code/releases), [Qwen Code](https://github.com/QwenLM/qwen-code/releases), [vLLM](https://github.com/vllm-project/vllm/releases), and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). |
+| [**GitHub Projects**](github_activity.py) | New public repositories and published release notes from watched teams, with star growth when measured. |
 | [**Hugging Face Daily Papers**](https://huggingface.co/papers) | A research discovery feed with links to the original arXiv papers. |
 | [**LearnPrompt AI News Radar**](https://github.com/LearnPrompt/ai-news-radar), [**Horizon**](https://github.com/thysrael/Horizon), [**AIHOT**](https://aihot.news/agent) | Independent AI news discovery and links to the underlying stories. |
 | [**OpenTrends**](https://opentrends.io/), [**Upcurrent**](https://upcurrent.dev/) | Trending stories, projects, and research. The feed includes [Upcurrent credit under CC BY 4.0](https://upcurrent.dev/terms/). |

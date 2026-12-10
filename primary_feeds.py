@@ -148,7 +148,11 @@ def parse_rss_date(value):
 
 
 def read_release_feed(publisher, feed_url, now):
-    raw = download(feed_url, timeout=6).decode("utf-8")
+    return parse_release_feed(publisher, download(feed_url, timeout=6), now)
+
+
+def parse_release_feed(publisher, raw, now):
+    raw = raw.decode("utf-8")
     if "<!DOCTYPE" in raw.upper():
         raise FeedError("Unexpected document declaration in release feed")
     feed = ElementTree.fromstring(raw)

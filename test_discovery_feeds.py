@@ -35,6 +35,87 @@ class DiscoveryFeedTests(unittest.TestCase):
         self.assertEqual(rows["https://openrouter.ai/org/model:free"]["title"], "New model added to OpenRouter’s free catalog")
         self.assertEqual(rows["https://github.com/org/tool"]["credit"]["url"], "https://upcurrent.dev/")
 
+    def test_upcurrent_uses_measured_github_growth_without_discarding_publication_details(self):
+        snapshot = {
+            "about": {"updated": "2026-12-09T08:00:00Z"},
+            "rising": [
+                {"name": "New tool", "at": "2026-12-09T05:00:00Z",
+                 "url": "https://www.github.com/org/tool/?utm_source=example"},
+                {"name": "Another title", "url": "https://github.com/org/announcement"},
+                {"name": "Popular tool", "url": "https://github.com/org/estimated"},
+                {"name": "Losing stars", "url": "https://github.com/org/negative"},
+                {"name": "Older tool", "at": "2026-11-21T05:00:00Z",
+                 "url": "https://github.com/org/older"},
+            ],
+            "headlines": [
+                {"t": "Organization announces a tool", "at": "2026-12-09T07:00:00Z",
+                 "url": "https://github.com/ORG/announcement", "src": "Organization"},
+                {"t": "Organization releases a new version", "at": "2026-12-09T07:30:00Z",
+                 "url": "https://github.com/Org/Tool/releases/tag/v1", "src": "Organization"},
+            ],
+            "github": [
+                {"repo": "Org/Tool", "stars": 540, "d24": 120, "est": False},
+                {"repo": "Org/Announcement", "stars": 70, "d24": 35, "est": False},
+                {"repo": "Org/Estimated", "stars": 900, "d24": 500, "est": True},
+                {"repo": "Org/Negative", "stars": 900, "d24": -5, "est": False},
+                {"repo": "Org/Older", "stars": 500, "d24": 100, "est": False},
+                {"repo": "Org/Trending", "stars": 320, "d24": 180, "est": False, "desc": "A trending repository"},
+                {"repo": "Org/MissingEstimateFlag", "stars": 170, "d24": 100},
+                {"repo": "Org/Boolean", "stars": True, "d24": 100, "est": False},
+                {"repo": "Org/InvalidDelta", "stars": 100, "d24": "100", "est": False},
+                {"repo": "Org/..", "stars": 200, "d24": 100, "est": False},
+                {"repo": "https://example.org/Org/OutsideGithub", "stars": 200, "d24": 100, "est": False},
+                "ignored",
+            ],
+        }
+        with patch("discovery_feeds.get_json", return_value=snapshot) as fetch:
+            records = fetch_source("upcurrent", NOW)
+
+        fetch.assert_called_once()
+        rows = {row["url"]: row for row in records}
+        self.assertEqual(len(rows), len(records))
+        self.assertEqual(set(rows), {
+            "https://github.com/Org/Tool", "https://github.com/Org/Announcement",
+            "https://github.com/Org/Estimated", "https://github.com/Org/Negative",
+            "https://github.com/Org/Trending", "https://github.com/Org/Tool/releases/tag/v1",
+        })
+        tool = rows["https://github.com/Org/Tool"]
+        self.assertEqual(tool["published_at"], "2026-12-09T05:00:00+00:00")
+        self.assertEqual(tool["github_repo"], "Org/Tool")
+        self.assertEqual(tool["github_stars"], 540)
+        self.assertEqual(tool["github_stars_gained_24h"], 120)
+        self.assertEqual(tool["github_stars_checked_at"], "2026-12-09T08:00:00+00:00")
+        announcement = rows["https://github.com/Org/Announcement"]
+        self.assertEqual(announcement["kind"], "article")
+        self.assertEqual(announcement["title"], "Organization announces a tool")
+        self.assertEqual(announcement["github_stars_gained_24h"], 35)
+        self.assertNotIn("github_repo", rows["https://github.com/Org/Tool/releases/tag/v1"])
+        for repo in ("Estimated", "Negative"):
+            row = rows[f"https://github.com/Org/{repo}"]
+            self.assertEqual(row["github_stars"], 900)
+            self.assertNotIn("github_stars_gained_24h", row)
+        trend = rows["https://github.com/Org/Trending"]
+        self.assertEqual(trend["kind"], "trend")
+        self.assertEqual(trend["time_basis"], "observed")
+        self.assertEqual(trend["published_at"], "2026-12-09T08:00:00+00:00")
+        self.assertEqual(trend["github_stars_gained_24h"], 180)
+        self.assertEqual(trend["credit"]["license"], "CC BY 4.0")
+
+    def test_upcurrent_ignores_github_growth_without_a_valid_snapshot_date(self):
+        with patch("discovery_feeds.get_json", return_value={
+            "about": {"updated": "2026-12-09T10:00:00Z"},
+            "rising": [
+                {"name": "New tool", "at": "2026-12-09T05:00:00Z", "url": "https://github.com/org/tool"},
+            ],
+            "github": [
+                {"repo": "org/tool", "stars": 540, "d24": 120, "est": False},
+                {"repo": "org/other", "stars": 180, "d24": 100, "est": False},
+            ],
+        }):
+            row, = fetch_source("upcurrent", NOW)
+
+        self.assertNotIn("github_stars", row)
+
     def test_newsnow_filters_unrelated_titles_and_reports_channel_failures(self):
         def get_channel(url, **kwargs):
             identifier = parse_qs(urlsplit(url).query)["id"][0]

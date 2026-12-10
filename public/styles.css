@@ -344,6 +344,11 @@ html[dir="rtl"] .masthead-title { letter-spacing: normal; }
 .publisher:not(:empty) { color: var(--ink); }
 .publisher:not(:empty) + .radars:not(:empty)::before { content: "·"; margin-inline-end: .45rem; }
 .story-kind:not(:empty)::before { content: "·"; margin-inline-end: .45rem; }
+.story-stars { font-variant-numeric: tabular-nums; }
+:is(.publisher, .radars, .story-kind):not(:empty) ~ .story-stars::before {
+  content: "·";
+  margin-inline-end: .45rem;
+}
 .story-summary {
   margin: .38rem 0 0;
   color: var(--muted);

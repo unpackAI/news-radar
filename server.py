@@ -18,6 +18,7 @@ import discovery_feeds
 import feeds
 import primary_feeds
 from dashboard_wire import compact_dashboard
+from github_activity import GitHubActivity
 from news_store import WINDOW_DAYS, NewsStore, file_revision
 from saved_translations import SavedTranslations, TranslationRefresher
 from stories import canonical_url, read_timestamp
@@ -43,6 +44,7 @@ ADAPTERS = {
     for module in (feeds, primary_feeds, discovery_feeds)
     for source, name in module.SOURCES.items()
 }
+ADAPTERS["github_activity"] = ("GitHub Projects", GitHubActivity)
 
 
 class FeedRefresher:
@@ -133,6 +135,10 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
         raise ValueError("The refresh interval must be a positive number of seconds.")
     public_host = validate_public_origin(public_origin).removeprefix("https://") if public_origin is not None else None
     adapters = ADAPTERS.copy()
+    github_name, github_adapter = adapters.get("github_activity", (None, None))
+    if github_adapter is GitHubActivity:
+        activity = GitHubActivity(Path(cache_path).with_suffix(".github_activity.json"))
+        adapters["github_activity"] = (github_name, lambda _source, now, **options: activity.fetch(now, **options))
 
     def fetch_source(source, now, *, backfill):
         return adapters[source][1](source, now, backfill=backfill)
