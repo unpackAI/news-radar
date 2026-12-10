@@ -11,7 +11,13 @@ from threading import Lock
 from stories import read_timestamp
 
 
-LANGUAGES = frozenset({"en", "zh", "ru"})
+MODEL_VERSIONS = {
+    ("en", "zh"): "2.2", ("zh", "en"): "2.1", ("en", "ru"): "2.1", ("ru", "en"): "2.1",
+    ("en", "es"): "2.1", ("en", "fr"): "2.0", ("en", "de"): "2.1", ("en", "ar"): "2.2",
+    ("en", "hi"): "1.0", ("en", "bn"): "1.0", ("en", "pt"): "2.1",
+}
+LANGUAGES = frozenset(target for _, target in MODEL_VERSIONS)
+MODEL_PAIRS = tuple(MODEL_VERSIONS)
 MODEL_DIRECTORY = Path(__file__).parent / ".local" / "translation_models"
 WORKER_PATH = Path(__file__).parent / "translation_worker.mjs"
 RUNTIME_PATH = MODEL_DIRECTORY.parent / "translation_runtime" / "node_modules" / "@mkljczk" / "bergamot-translator"
@@ -37,16 +43,18 @@ class NewsTranslator:
         self._cache = OrderedDict()
         self._lock = Lock()
 
-    def _translate_pair(self, source, target, texts):
+    def _run_worker(self, source, target, texts):
         try:
             result = subprocess.run(
                 ["node", str(WORKER_PATH), str(self.model_directory), str(RUNTIME_PATH)],
-                input=json.dumps({"source": source, "target": target, "texts": texts}),
+                input=json.dumps({"source": source, "target": target, "texts": texts, "modelPairs": MODEL_PAIRS}),
                 text=True, encoding="utf-8", capture_output=True, timeout=30, check=True,
             )
             translated = json.loads(result.stdout)
             if not isinstance(translated, list) or len(translated) != len(texts):
                 raise ValueError("Wrong number of translations")
+            if any(value is not None and not isinstance(value, str) for value in translated):
+                raise ValueError("Expected text or null for each translation")
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             detail = (getattr(error, "stderr", None) or "").strip().splitlines()
             message = f"The offline translation model for {source} → {target} could not complete the batch"
@@ -83,11 +91,23 @@ class NewsTranslator:
                     continue
                 pending[source].setdefault(text, []).append((index, stamp))
 
+            # Each inbound model exits before the single target model is loaded.
+            by_english = defaultdict(list)
             for source, texts in pending.items():
-                translated = self._translate_pair(source, language, list(texts))
-                for (text, references), value in zip(texts.items(), translated):
-                    if not value:
-                        continue
+                english = list(texts)
+                if source != "en":
+                    english = self._run_worker(source, "en", english)
+                for pivot, entry in zip(english, texts.items()):
+                    if pivot:
+                        by_english[pivot].append(entry)
+
+            translated = list(by_english)
+            if translated and language != "en":
+                translated = self._run_worker("en", language, translated)
+            for originals, value in zip(by_english.values(), translated):
+                if not value:
+                    continue
+                for text, references in originals:
                     self._cache[language, text] = value, max(stamp for _, stamp in references) + RETENTION
                     for index, _ in references:
                         results[index] = value

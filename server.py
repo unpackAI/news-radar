@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
@@ -10,12 +11,13 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from math import isfinite
 from pathlib import Path
 from threading import Condition, Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import discovery_feeds
 import feeds
 import primary_feeds
-from news_store import WINDOW_DAYS, NewsStore
+from dashboard_wire import compact_dashboard
+from news_store import WINDOW_DAYS, NewsStore, file_revision
 from stories import canonical_url, read_timestamp
 from translation import LANGUAGES, translate_items
 
@@ -29,6 +31,8 @@ DASHBOARD_FEED_PATH = "/api/feed"
 PARTNER_FEED_PATH = "/api/v1/feed"
 REFRESH_PATH = "/api/feed/refresh"
 CACHE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError)
+REVALIDATED_STATIC_SUFFIXES = {".html", ".js", ".css"}
+CACHED_ASSET_SUFFIXES = {".avif", ".gif", ".ico", ".jpg", ".jpeg", ".png", ".svg", ".webp", ".woff2"}
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 HTTPS_DNS_ORIGIN = re.compile(rf"https://(?=.{{1,253}}\Z)(?:{DNS_LABEL}\.)+[a-z](?:[a-z0-9-]{{0,61}}[a-z0-9])?")
 logger = logging.getLogger(__name__)
@@ -89,7 +93,7 @@ def translation_request(body):
     language = data.get("language")
     items = data.get("items")
     if not isinstance(language, str) or language not in LANGUAGES:
-        raise ValueError("Choose en, zh, or ru.")
+        raise ValueError("Unsupported translation language.")
     if not isinstance(items, list) or len(items) > MAX_TRANSLATION_ITEMS:
         raise ValueError(f"Expected up to {MAX_TRANSLATION_ITEMS} text items.")
     for item in items:
@@ -154,11 +158,13 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
                 refresher.close()
 
     class Handler(SimpleHTTPRequestHandler):
+        cache_control = "no-store"
+
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=ROOT / "public", **kwargs)
 
         def end_headers(self):
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", self.cache_control)
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
@@ -167,6 +173,48 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
                 "base-uri 'none'; form-action 'none'",
             )
             super().end_headers()
+
+        def _not_modified(self, etag):
+            wanted = etag.removeprefix("W/")
+            return any(candidate.strip().removeprefix("W/") in ("*", wanted)
+                       for header in self.headers.get_all("If-None-Match", ())
+                       for candidate in header.split(","))
+
+        def send_head(self):
+            url_path = urlsplit(self.path).path
+            if url_path != "/" and url_path.endswith("/"):
+                return super().send_head()
+            file_path = Path(self.translate_path(self.path))
+            if url_path == "/":
+                file_path /= "index.html"
+            suffix = file_path.suffix.lower()
+            cache_control = "no-cache"
+            if url_path.startswith("/assets/") and suffix in CACHED_ASSET_SUFFIXES:
+                cache_control = "public, max-age=3600"
+            elif suffix not in REVALIDATED_STATIC_SUFFIXES:
+                return super().send_head()
+
+            try:
+                source = file_path.open("rb")
+            except OSError:
+                return super().send_head()
+            stat = os.fstat(source.fileno())
+            revision = "-".join(f"{part:x}" for part in file_revision(stat))
+            etag = f'W/"{revision}"'
+            self.cache_control = cache_control
+            if self._not_modified(etag):
+                source.close()
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.send_header("ETag", etag)
+                self.end_headers()
+                return None
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", self.guess_type(str(file_path)))
+            self.send_header("Content-Length", str(stat.st_size))
+            self.send_header("Last-Modified", self.date_time_string(stat.st_mtime))
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return source
 
         def _expected_origin(self):
             hosts = self.headers.get_all("Host", ())
@@ -243,7 +291,8 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
             if self._expected_origin() is None:
                 self.send_error(HTTPStatus.FORBIDDEN)
                 return
-            path = urlsplit(self.path).path
+            target = urlsplit(self.path)
+            path = target.path
             if path not in (DASHBOARD_FEED_PATH, PARTNER_FEED_PATH):
                 super().do_GET()
                 return
@@ -252,30 +301,33 @@ def create_server(port, cache_path, *, refresh_interval=DEFAULT_REFRESH_INTERVAL
                 return
             now = datetime.now(timezone.utc)
             refreshing = refresher.is_refreshing()
-            etag = None
-            if path == DASHBOARD_FEED_PATH:
-                try:
-                    revision = store.path.stat()
-                    # The rankings and retention window can change as a snapshot ages.
-                    minute = int(now.timestamp() // 60)
-                    etag = f'W/"{revision.st_ino:x}-{revision.st_mtime_ns:x}-{minute:x}-{int(refreshing)}"'
-                except OSError:
-                    pass
-                if etag is not None and self.headers.get("If-None-Match") == etag:
-                    self.send_response(HTTPStatus.NOT_MODIFIED)
-                    self.send_header("ETag", etag)
-                    self.end_headers()
-                    return
+            compact = (path == DASHBOARD_FEED_PATH and parse_qs(target.query, keep_blank_values=True).get("compact") == ["1"])
+            generation = None
             try:
-                result = store.read_snapshot(now)
+                result, generation = store.read_snapshot_with_revision(now)
             except CACHE_ERRORS as error:
                 self.log_error("Could not read saved feed: %s", error)
                 result = {"status": "unavailable", "refreshed_at": None, "sources": [], "items": [],
                           "top_stories": [], "top_weekly_stories": [], "window_days": WINDOW_DAYS,
                           "cutoff": (now - timedelta(days=WINDOW_DAYS)).isoformat()}
             code = HTTPStatus.SERVICE_UNAVAILABLE if result["status"] == "unavailable" else HTTPStatus.OK
-            body = partner_feed(result) if path == PARTNER_FEED_PATH else {**result, "refreshing": refreshing}
-            self._json(body, code, etag=etag if code == HTTPStatus.OK else None)
+            etag = None
+            if path == DASHBOARD_FEED_PATH and code == HTTPStatus.OK and generation is not None:
+                revision, prepared_at = generation
+                revision = "-".join(f"{part:x}" for part in revision)
+                etag = f'W/"{revision}-{prepared_at.isoformat()}-{int(refreshing)}-{int(compact)}"'
+                if self._not_modified(etag):
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.end_headers()
+                    return
+            if path == PARTNER_FEED_PATH:
+                body = partner_feed(result)
+            else:
+                body = {**result, "refreshing": refreshing}
+                if compact:
+                    body = compact_dashboard(body)
+            self._json(body, code, etag=etag)
 
         def do_HEAD(self):
             if urlsplit(self.path).path in (DASHBOARD_FEED_PATH, PARTNER_FEED_PATH):

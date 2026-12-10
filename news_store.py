@@ -15,6 +15,44 @@ WINDOW_DAYS = 7
 AIHOT_MIN_INTERVAL = timedelta(seconds=60)
 
 
+def file_revision(stat):
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+def snapshot_expiry(saved, now):
+    # Scores have a continuous recency term. Match the dashboard's minute-level
+    # validation of scores, but honor membership and source expiry exactly.
+    expires = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    tick = timedelta(microseconds=1)
+
+    def consider(value, windows):
+        nonlocal expires
+        stamp = read_timestamp(value)
+        if stamp is None:
+            return
+        if stamp > now:
+            expires = min(expires, stamp)
+        else:
+            for window in windows:
+                valid_for = stamp - (now - window) + tick
+                if timedelta(0) < valid_for < expires - now:
+                    expires = now + valid_for
+
+    week = timedelta(days=WINDOW_DAYS)
+    day = timedelta(days=1)
+    for item in saved["items"]:
+        consider(item.get("published_at"), (day, week))
+        related = item.get("related_reports", ())
+        if isinstance(related, (list, tuple)):
+            for report in related:
+                if isinstance(report, dict):
+                    consider(report.get("published_at"), (day, week))
+    for entry in saved["sources"].values():
+        if isinstance(entry, dict) and entry.get("status") == "ok":
+            consider(entry.get("last_success"), (week,))
+    return expires
+
+
 def usable_record(item, source):
     return (isinstance(item, dict) and item.get("source_id") == source
             and isinstance(item.get("title"), str) and bool(item["title"].strip())
@@ -31,6 +69,8 @@ class NewsStore:
         self.fetch = fetch
         self.partial_error = partial_error
         self.lock = Lock()
+        self.read_lock = Lock()
+        self.saved_snapshot = None
         self.finished = 0
         self.result = None
 
@@ -44,7 +84,27 @@ class NewsStore:
             return self.result
 
     def read_snapshot(self, now):
-        saved = self._read()
+        snapshot, _ = self.read_snapshot_with_revision(now)
+        return snapshot
+
+    def read_snapshot_with_revision(self, now):
+        with self.read_lock:
+            try:
+                revision = file_revision(self.path.stat())
+            except FileNotFoundError:
+                revision = None
+            if self.saved_snapshot is not None:
+                saved_revision, prepared_at, expires_at, snapshot = self.saved_snapshot
+                if revision == saved_revision and prepared_at <= now < expires_at:
+                    cutoff = now - timedelta(days=WINDOW_DAYS)
+                    return {**snapshot, "cutoff": cutoff.isoformat()}, (saved_revision, prepared_at)
+
+            saved, revision = self._read()
+            snapshot = self._make_saved_snapshot(saved, now)
+            self.saved_snapshot = revision, now, snapshot_expiry(saved, now), snapshot
+            return snapshot, (revision, now)
+
+    def _make_saved_snapshot(self, saved, now):
         cutoff = now - timedelta(days=WINDOW_DAYS)
         records = {}
         self._merge(records, saved["items"], now, cutoff)
@@ -56,9 +116,11 @@ class NewsStore:
 
     def _read(self):
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            with self.path.open(encoding="utf-8") as source:
+                revision = file_revision(os.fstat(source.fileno()))
+                return json.load(source), revision
         except FileNotFoundError:
-            return {"items": [], "sources": {}}
+            return {"items": [], "sources": {}}, None
 
     def _merge(self, records, incoming, now, cutoff):
         accepted = 0
@@ -93,7 +155,7 @@ class NewsStore:
 
     def _refresh(self, now):
         cutoff = now - timedelta(days=WINDOW_DAYS)
-        old = self._read()
+        old, _ = self._read()
         records = {}
         status = {}
         self._merge(records, old["items"], now, cutoff)

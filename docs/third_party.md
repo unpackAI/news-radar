@@ -9,6 +9,10 @@ The unpackAI name and logo remain reserved to unpackAI. The repository makes the
 | HK Grotesk Regular and Bold, by Alfredo Marco Pradil | [SIL Open Font License 1.1](licenses/hk_grotesk_ofl.txt) |
 | [Space Mono](https://github.com/googlefonts/spacemono) Regular, by Colophon Foundry | [SIL Open Font License 1.1](licenses/space_mono_ofl.txt) |
 
+## Flag icons
+
+The language picker uses flag-icons v7.5.0, copyright 2013 Panayiotis Lipiridis. The MIT license and copyright notice accompany the bundled icons. [Bundled notice](../public/assets/flags/flag_icons_license.txt) · [Upstream license](https://github.com/lipis/flag-icons/blob/v7.5.0/LICENSE)
+
 ## Optional components
 
 - [NewsNow](https://github.com/newsnext/newsnow) is an MIT-licensed aggregator by ourongxing. Docker pulls its image when you enable the adapter.
