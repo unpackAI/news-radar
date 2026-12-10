@@ -279,7 +279,6 @@ html[dir="rtl"] .masthead-title { letter-spacing: normal; }
   color: var(--muted);
   font-size: .94rem;
 }
-.translation-status { font-size: .83rem; }
 .notice[data-tone="warning"] {
   padding: .65rem .8rem;
   border-radius: .375rem;

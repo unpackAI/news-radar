@@ -2,8 +2,7 @@
 
 const pageSize = 40;
 const initialStoryCount = 12;
-const translationBatchSize = 20;
-const translationCacheLimit = 512;
+const summaryPreviewLength = 240;
 const feedPath = "/api/feed?compact=1";
 const feedPollInterval = 30_000;
 const activeFeedPollInterval = 2_000;
@@ -30,7 +29,6 @@ const viewSwitcher = document.querySelector(".view-switch");
 const feedHeading = document.querySelector("#feed-heading");
 const feedCount = document.querySelector("#feed-count");
 const statusLine = document.querySelector("#feed-status");
-const translationStatus = document.querySelector("#translation-status");
 const refreshTime = document.querySelector("#refresh-time");
 const languageSwitcher = document.querySelector("#language-switcher");
 const languageTrigger = document.querySelector("#language-trigger");
@@ -58,24 +56,6 @@ let feedPollTimer;
 let snapshotTag = null;
 let storiesSignature = null;
 let initialStoryFrame = 0;
-
-const translationCache = new Map();
-const translationQueue = new Map();
-const storyTranslations = new WeakMap();
-let translationRequest = null;
-let translationIncomplete = false;
-
-const translationObserver = typeof IntersectionObserver === "function"
-  ? new IntersectionObserver(entries => {
-      const fields = [];
-      for (const entry of entries) {
-        if (!entry.isIntersecting || !entry.target.isConnected) continue;
-        translationObserver.unobserve(entry.target);
-        fields.push(...storyTranslations.get(entry.target));
-      }
-      queueTranslations(fields);
-    }, { rootMargin: "320px 0px" })
-  : null;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -148,99 +128,12 @@ function safeLink(value) {
   return null;
 }
 
-function showTranslationStatus() {
-  const message = translationRequest ? ui.translating : translationIncomplete ? ui.untranslated : "";
-  translationStatus.hidden = !message;
-  translationStatus.textContent = message;
-}
-
-function resetTranslationQueue() {
-  translationObserver?.disconnect();
-  translationRequest?.abort();
-  translationRequest = null;
-  translationQueue.clear();
-  translationIncomplete = false;
-  showTranslationStatus();
-}
-
-function putTranslatable(target, text, publishedAt, fields) {
-  const cache = translationCache.get(language);
-  target.textContent = cache?.get(text) ?? text;
-  if (!cache?.has(text)) fields.push({ target, text, published_at: publishedAt });
-}
-
-function queueTranslations(fields) {
-  const cache = translationCache.get(language);
-  for (const { target, text, published_at } of fields) {
-    if (cache?.has(text)) {
-      target.textContent = cache.get(text);
-    } else if (text.length > 800) {
-      translationIncomplete = true;
-    } else {
-      if (!translationQueue.has(text)) translationQueue.set(text, { text, published_at, nodes: new Set() });
-      translationQueue.get(text).nodes.add(target);
-    }
-  }
-
-  if (translationQueue.size && !translationRequest) void translateQueued();
-  else showTranslationStatus();
-}
-
-async function translateQueued() {
-  const controller = new AbortController();
-  const requestLanguage = language;
-  const requestCache = translationCache.get(requestLanguage) ?? new Map();
-  translationCache.set(requestLanguage, requestCache);
-  translationRequest = controller;
-  showTranslationStatus();
-
-  try {
-    while (translationQueue.size) {
-      const batch = Array.from(translationQueue.values()).slice(0, translationBatchSize);
-      const items = batch.map(({ text, published_at }) => ({ text, published_at }));
-      const response = await fetch("/api/translate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ language: requestLanguage, items }),
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error("Translation request failed");
-      const { translations } = await response.json();
-      if (translationRequest !== controller) return;
-      if (!Array.isArray(translations) || translations.length !== batch.length) throw new Error("Incomplete translation response");
-
-      batch.forEach(({ text, nodes }, index) => {
-        translationQueue.delete(text);
-        const translated = translations[index];
-        if (typeof translated !== "string" || !translated.trim()) {
-          translationIncomplete = true;
-          return;
-        }
-        requestCache.set(text, translated);
-        if (requestCache.size > translationCacheLimit) requestCache.delete(requestCache.keys().next().value);
-        for (const node of nodes) node.textContent = translated;
-      });
-    }
-  } catch {
-    if (translationRequest === controller) {
-      translationQueue.clear();
-      translationIncomplete = true;
-    }
-  } finally {
-    if (translationRequest === controller) {
-      translationRequest = null;
-      showTranslationStatus();
-    }
-  }
-}
-
 function showRelatedReports(node, item, mainUrl) {
   const digest = item.kind === "digest";
   const reports = digest ? item.discovery_links : item.reports;
   if (!Array.isArray(reports)) return;
   const details = node.querySelector(".story-reports");
   const list = node.querySelector(".report-list");
-  const fields = [];
   const seen = new Set(mainUrl ? [new URL(mainUrl).href] : []);
   for (const report of reports) {
     const href = safeLink(report?.url);
@@ -254,13 +147,10 @@ function showRelatedReports(node, item, mainUrl) {
 
     const row = element("li", "");
     const link = element("a", "", label);
+    link.dir = "auto";
     link.href = href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    if (report.title && label !== report.publisher) {
-      const timestamp = Number.isFinite(Date.parse(report.published_at)) ? report.published_at : item.published_at;
-      putTranslatable(link, label, timestamp, fields);
-    }
     row.append(link);
     if (report.publisher && report.publisher !== label) row.append(` · ${report.publisher}`);
     list.append(row);
@@ -269,14 +159,10 @@ function showRelatedReports(node, item, mainUrl) {
   if (!total) return;
   details.hidden = false;
   details.querySelector("summary span").textContent = countLabel(total, digest ? ui.originalCount : ui.reportCount);
-  details.addEventListener("toggle", () => {
-    if (details.open && details.isConnected) queueTranslations(fields);
-  });
 }
 
 function storyNode(item, published) {
   const node = storyTemplate.content.firstElementChild.cloneNode(true);
-  const fields = [];
   const time = node.querySelector(".story-time");
   time.dateTime = item.published_at;
   if (view !== "latest") {
@@ -299,7 +185,7 @@ function storyNode(item, published) {
 
   const link = node.querySelector(".story-link");
   const headline = link.querySelector(".story-headline");
-  putTranslatable(headline, item.title, item.published_at, fields);
+  headline.textContent = item.title;
   const href = safeLink(item.url);
   if (href) {
     link.href = href;
@@ -313,16 +199,17 @@ function storyNode(item, published) {
 
   if (typeof item.summary === "string") {
     const summary = item.summary.trim();
-    if (summary && summary !== item.title && summary.length <= 240) {
+    if (summary && summary !== item.title) {
       const summaryNode = node.querySelector(".story-summary");
-      putTranslatable(summaryNode, summary, item.published_at, fields);
+      const characters = Array.from(summary);
+      summaryNode.textContent = characters.length > summaryPreviewLength
+        ? `${characters.slice(0, summaryPreviewLength - 1).join("").trimEnd()}…`
+        : summary;
       summaryNode.hidden = false;
     }
   }
 
   showRelatedReports(node, item, href);
-  storyTranslations.set(node, fields);
-  if (fields.length) translationObserver?.observe(node);
   return node;
 }
 
@@ -332,7 +219,6 @@ function renderStories(append = false, visibleCount = pageSize) {
   if (!append) {
     cancelAnimationFrame(initialStoryFrame);
     initialStoryFrame = 0;
-    resetTranslationQueue();
     displayedCount = 0;
     storyContainer.replaceChildren();
     feedCount.textContent = countLabel(selection.length, ui.storyCount);
@@ -346,7 +232,6 @@ function renderStories(append = false, visibleCount = pageSize) {
   let dayList = append ? storyContainer.lastElementChild : null;
   let lastDay = dayList?.dataset.day;
   let firstNewStory;
-  const fieldsWithoutObserver = [];
   for (const item of selection.slice(displayedCount, endIndex)) {
     const published = new Date(item.published_at);
     const day = view === "latest" ? published.toDateString() : "ranked";
@@ -363,11 +248,9 @@ function renderStories(append = false, visibleCount = pageSize) {
     const story = storyNode(item, published);
     dayList.append(story);
     firstNewStory ??= story;
-    if (!translationObserver) fieldsWithoutObserver.push(...storyTranslations.get(story));
   }
   storyContainer.append(fragment);
   displayedCount = endIndex;
-  if (fieldsWithoutObserver.length) queueTranslations(fieldsWithoutObserver);
   return firstNewStory;
 }
 
@@ -456,7 +339,6 @@ function showUnavailableSnapshot(cutoff, sourcesChanged) {
     initialStoryFrame = 0;
     storyContainer.replaceChildren();
     if (hadFeed) {
-      resetTranslationQueue();
       feedCount.textContent = "";
       displayedCount = 0;
       showMore.hidden = true;
@@ -522,35 +404,43 @@ function scheduleFeedRead() {
   }
 }
 
-async function readSnapshot() {
+async function readSnapshot(request) {
+  const { controller, locale } = request;
+  const timeout = setTimeout(() => controller.abort(), feedRequestTimeout);
   try {
     const headers = { Accept: "application/json" };
     if (snapshotTag) headers["If-None-Match"] = snapshotTag;
-    const response = await fetch(feedPath, { cache: "no-store", headers, signal: AbortSignal.timeout(feedRequestTimeout) });
+    const response = await fetch(`${feedPath}&lang=${locale}`, { cache: "no-store", headers, signal: controller.signal });
+    if (feedRequest !== request) return;
     if (response.status === 304 && snapshotTag) return;
     if (!response.ok && response.status !== 503) throw new Error("Feed request failed");
     const payload = await response.json();
+    if (feedRequest !== request) return;
     if (!Array.isArray(payload.items) || !Array.isArray(payload.sources)
         || (response.status === 503 && payload.status !== "unavailable")) throw new Error("Feed response was incomplete");
     showSnapshot(payload);
     snapshotTag = response.headers.get("ETag");
   } catch {
+    if (feedRequest !== request) return;
     if (!hasFeed) storyContainer.replaceChildren();
     feedNotice = "unreachable";
     refreshing = false;
     snapshotTag = null;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 function loadFeed() {
-  if (!feedRequest) {
-    feedRequest = readSnapshot().finally(() => {
-      feedRequest = null;
-      showFeedState();
-      scheduleFeedRead();
-    });
-  }
-  return feedRequest;
+  if (feedRequest) return;
+  const request = { controller: new AbortController(), locale: language };
+  feedRequest = request;
+  void readSnapshot(request).finally(() => {
+    if (feedRequest !== request) return;
+    feedRequest = null;
+    showFeedState();
+    scheduleFeedRead();
+  });
 }
 
 function setView(next) {
@@ -618,7 +508,7 @@ function applyLanguage() {
   setView(view);
   showFeedState();
   showSources();
-  if (hasFeed) renderStories();
+  if (hasFeed) renderStories(false, Math.max(pageSize, displayedCount));
 }
 
 function filterBySource(id) {
@@ -650,7 +540,12 @@ languageList.addEventListener("click", event => {
   rememberLanguage(next);
   if (next !== language) {
     language = next;
+    clearTimeout(feedPollTimer);
+    feedRequest?.controller.abort();
+    feedRequest = null;
+    snapshotTag = null;
     applyLanguage();
+    loadFeed();
   }
   toggleLanguageMenu(false, true);
 });

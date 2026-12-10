@@ -2,8 +2,11 @@
 
 import re
 import unicodedata
+from calendar import monthrange
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
@@ -13,6 +16,44 @@ VERSIONED_PRODUCT = re.compile(r"(?<![a-z0-9])([a-z]{3,})(?:[ -]+v?)?(\d+(?:\.\d
 LAUNCH_VERB = re.compile(r"\b(?:launch(?:es|ed)?|releas(?:es?|ed)|introduces?|unveils?|announces?)\b|发布|推出")
 SECONDARY_USE = re.compile(r"\b(?:built on|powered by|based on|using|integrat\w+|support for)\b|基于|搭载|接入")
 CHANGELOG_PATH = re.compile(r"(?:^|/)(?:changelog|release-notes|whats-new)(?:[./-]|$)")
+IPO_COMPANY = re.compile(
+    r"^(?:(?:sources?|report):\s*)?([a-z][a-z0-9.-]{2,})"
+    r"(?=\s+(?:is|plans?|aims?|targets?|seeks?|expects?|intends?|will|reportedly)\b"
+    r"|\s*(?:计划|被曝|预计|拟|将|寻求))", re.I,
+)
+IPO_MENTION = re.compile(r"(?<![a-z])ipo(?![a-z])|首次公开募股|上市", re.I)
+IPO_REVERSAL = re.compile(
+    r"\b(?:denies|denied|cancel\w*|withdraw\w*|shelv\w*)\b"
+    r"|\b(?:not|never)\s+(?:planning|expected|likely|going)\s+to\s+file\b"
+    r"|否认|取消|撤回|搁置|无意|不会|不计划", re.I,
+)
+FILING_IN_ENGLISH = re.compile(r"\b(?:to|will)\s+file\b", re.I)
+FILING_IN_CHINESE = re.compile(r"(?:计划|预计|拟|将)[^，。；：]{0,45}?(?:提交|递交)\s*(?:ipo|上市)", re.I)
+COMPLETED_FILING = re.compile(
+    r"\b(?:files|filed|submits|submitted)\b[^,.;:]{0,45}(?<![a-z])ipo(?![a-z])"
+    r"|已(?:经)?\s*(?:提交|递交)\s*(?:ipo|上市)", re.I,
+)
+MONTHS = {month: number for number, month in enumerate((
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december",
+), start=1)}
+FILING_DATE_IN_ENGLISH = re.compile(
+    r"^[^,.;:]{0,50}?\b(?:by|before|on|in)\s+(?:(?P<part>early|mid|late)[ -]+)?"
+    rf"(?P<month>{'|'.join(MONTHS)})\b(?:\s+(?P<day>[0-9]{{1,2}})\b)?"
+    r"(?:,?\s+(?P<year>20[0-9]{2})\b)?", re.I,
+)
+FILING_DATE_IN_CHINESE = re.compile(
+    r"(?P<year>今年|明年|20[0-9]{2}\s*年)?\s*(?P<month>[0-9]{1,2})\s*月\s*"
+    r"(?:(?P<day>[0-9]{1,2})\s*[日号]|(?P<part>初|上旬|中旬|末|底|下旬))?\s*"
+    r"(?:前|之前)?\s*(?=提交|递交)",
+)
+USD_AMOUNT = re.compile(
+    r"(?:\$\s*([0-9]+(?:\.[0-9]+)?)\s*(trillion|billion|million|[tbm])\b"
+    r"|([0-9]+(?:\.[0-9]+)?)\s*(万亿|亿|万)\s*美元)", re.I,
+)
+USD_UNITS = {"trillion": 12, "t": 12, "billion": 9, "b": 9, "million": 6, "m": 6,
+             "万亿": 12, "亿": 8, "万": 4}
+VALUATION = re.compile(r"\b(?:valuation|market value)\b|估值", re.I)
 COMMON_WORDS = set("a an ai and as at by for from in into is it its of on the to with launches "
                    "launch released releases introduces announces new 最新 发布 正式".split())
 PRIMARY_HOSTS = {
@@ -114,6 +155,151 @@ def launch_keys(title):
     return keys
 
 
+@dataclass(frozen=True)
+class IPOFiling:
+    company: str
+    reported_at: datetime
+    dates: tuple[date, date] | None
+    valuation: Decimal | None
+
+
+def filing_dates(match, reported_at):
+    if not match:
+        return None
+    month_text = match["month"].casefold()
+    month = MONTHS[month_text] if month_text in MONTHS else int(month_text)
+    if not 1 <= month <= 12:
+        return None
+    day = match["day"]
+    part = (match["part"] or "").casefold()
+    if not (day or part):
+        return None
+    year_text = match["year"]
+    if year_text and year_text not in {"今年", "明年"}:
+        year = int(year_text.removesuffix("年").strip())
+    else:
+        year = reported_at.year + (year_text == "明年" or year_text is None and month < reported_at.month)
+    last_day = monthrange(year, month)[1]
+    if day:
+        start = end = int(day)
+        if not 1 <= start <= last_day:
+            return None
+    elif part in {"early", "初", "上旬"}:
+        start, end = 1, 10
+    elif part in {"mid", "中旬"}:
+        start, end = 11, 20
+    else:
+        start, end = 21, last_day
+    return date(year, month, start), date(year, month, end)
+
+
+def ipo_filing(report):
+    text = unicodedata.normalize("NFKC", report["title"])
+    company = IPO_COMPANY.match(text)
+    if not company or not IPO_MENTION.search(text) or IPO_REVERSAL.search(text):
+        return None
+    english = FILING_IN_ENGLISH.search(text)
+    chinese = FILING_IN_CHINESE.search(text)
+    if not english and not chinese:
+        return None
+    reported_at = read_timestamp(report["published_at"])
+    date_match = (FILING_DATE_IN_ENGLISH.search(text[english.end():]) if english
+                  else FILING_DATE_IN_CHINESE.search(chinese[0]))
+    dates = filing_dates(date_match, reported_at)
+    values = set()
+    for amount in USD_AMOUNT.finditer(text):
+        if VALUATION.search(text[max(0, amount.start() - 22):amount.end() + 22]):
+            value, unit, chinese_value, chinese_unit = amount.groups()
+            values.add(Decimal(value or chinese_value).scaleb(USD_UNITS[(unit or chinese_unit).casefold()]))
+    valuation = next(iter(values)) if len(values) == 1 else None
+    if dates or valuation is not None:
+        return IPOFiling(company[1].casefold(), reported_at, dates, valuation)
+    return None
+
+
+def filing_matches(filing, earlier):
+    related = False
+    for other in earlier:
+        if abs(filing.reported_at - other.reported_at) > timedelta(hours=36):
+            return False
+        if filing.dates and other.dates:
+            if max(filing.dates[0], other.dates[0]) > min(filing.dates[1], other.dates[1]):
+                return False
+            related = True
+        if filing.valuation is not None and other.valuation is not None:
+            if filing.valuation != other.valuation:
+                return False
+            related = True
+    return related
+
+
+def merge_ipo_coverage(components):
+    by_company = defaultdict(list)
+    grouped = []
+    for report, urls in components:
+        filing = ipo_filing(report) if report.get("kind") not in {"digest", "trend"} else None
+        if filing:
+            by_company[filing.company].append((filing, report, urls))
+        else:
+            grouped.append((report, urls, False))
+
+    for coverage in by_company.values():
+        # A report with both facts can tie a brief about the date to one about
+        # the valuation, without assuming any IPO mention is the same event.
+        coverage.sort(key=lambda entry: (bool(entry[0].dates and entry[0].valuation), entry[0].reported_at),
+                      reverse=True)
+        filings = []
+        for filing, report, urls in coverage:
+            matches = [(evidence, known_urls) for evidence, known_urls in filings
+                       if filing_matches(filing, evidence)]
+            if len(matches) == 1:
+                evidence, known_urls = matches[0]
+                evidence.append(filing)
+                known_urls.update(urls)
+            else:
+                filings.append(([filing], urls))
+                grouped.append((report, urls, True))
+    return grouped
+
+
+def ipo_stage(title):
+    text = unicodedata.normalize("NFKC", title)
+    if not IPO_MENTION.search(text):
+        return None
+    if IPO_REVERSAL.search(text):
+        return "reversed"
+    if COMPLETED_FILING.search(text):
+        return "filed"
+    if FILING_IN_ENGLISH.search(text) or FILING_IN_CHINESE.search(text):
+        return "planned"
+    return None
+
+
+def hacker_news_discussion(url):
+    return (url.startswith("https://news.ycombinator.com/item?")
+            and re.search(r"[?&]id=[0-9]+(?:&|$)", url) is not None)
+
+
+def link_hacker_news_discussions(original_items, links):
+    articles, discussions = defaultdict(set), defaultdict(set)
+    for url, reports in original_items.items():
+        index = discussions if hacker_news_discussion(url) else articles
+        for report in reports:
+            if (report.get("kind") in {"digest", "trend"} or report.get("time_basis") == "observed"
+                    or report.get("time_precision") == "day"):
+                continue
+            title = " ".join(unicodedata.normalize("NFKC", report["title"]).casefold().split())
+            index[report["source_id"], title, report["published_at"]].add(url)
+
+    for submission, threads in discussions.items():
+        originals = articles.get(submission, ())
+        if len(originals) == 1:
+            original = next(iter(originals))
+            links[original].update(threads)
+            for thread in threads:
+                links[thread].add(original)
+
+
 def publisher_identity(report):
     # Distinguish authors on platforms from publishers on their own sites.
     parts = urlsplit(canonical_url(report["url"]))
@@ -162,6 +348,7 @@ def group_stories(records, source_order, now, weekly_window):
             links[key].add(ref)
             links[ref].add(key)
 
+    link_hacker_news_discussions(original_items, links)
     best_by_url = {key: max(reports, key=report_quality) for key, reports in by_url.items()}
     best_original = {key: max(items, key=report_quality) for key, items in original_items.items()}
     components = []
@@ -185,8 +372,10 @@ def group_stories(records, source_order, now, weekly_window):
     events = []
     term_index = defaultdict(set)
     launch_index = defaultdict(set)
-    for item, component in sorted(components, key=lambda pair: pair[0]["published_at"], reverse=True):
+    components = sorted(merge_ipo_coverage(components), key=lambda entry: entry[0]["published_at"], reverse=True)
+    for item, component, filing in components:
         signature = title_signature(item["title"])
+        stage = ipo_stage(item["title"])
         timestamp = read_timestamp(item["published_at"])
         eligible = item.get("kind") not in {"digest", "trend"}
         launches = set()
@@ -201,18 +390,23 @@ def group_stories(records, source_order, now, weekly_window):
             match = next(
                 (events[i] for i in sorted(candidates)
                  if abs(events[i]["time"] - timestamp) <= timedelta(hours=36)
+                 and not (filing and events[i]["filing"])
+                 and (not stage or not events[i]["stage"] or stage == events[i]["stage"])
                  and (i in same_launch or similar_titles(events[i]["signature"], signature))),
                 None,
             )
         if match is not None:
             match["urls"].update(component)
+            match["stage"] = match["stage"] or stage
+            match["filing"] = match["filing"] or filing
         else:
             if eligible:
                 for word in signature[0]:
                     term_index[word].add(len(events))
                 for key in launches:
                     launch_index[key].add(len(events))
-            events.append({"urls": component, "time": timestamp, "signature": signature})
+            events.append({"urls": component, "time": timestamp, "signature": signature,
+                           "filing": filing, "stage": stage})
 
     stories = []
     top_stories = []
@@ -223,6 +417,7 @@ def group_stories(records, source_order, now, weekly_window):
         primary = [best_original[key] for key in keys if key in best_original]
         best = max(primary, key=lambda report: (
             report_quality(report)[:3],
+            not hacker_news_discussion(canonical_url(report["url"])),
             first_hand(report),
             bool(launch_keys(report["title"])),
             report_quality(report)[3:],
@@ -234,9 +429,10 @@ def group_stories(records, source_order, now, weekly_window):
             report = best_by_url[key]
             providers = {entry["source_id"] for entry in by_url[key]}
             reports.append({**report, "source_ids": [source for source in source_order if source in providers]})
-        evidence = [report for report in reports if report.get("time_basis") != "observed"]
+        editorial = [report for key, report in zip(keys, reports) if not hacker_news_discussion(key)] or reports
+        evidence = [report for report in editorial if report.get("time_basis") != "observed"]
         newest = max(evidence or reports, key=lambda report: report["published_at"])
-        publishers = {publisher_identity(report) for report in reports}
+        publishers = {publisher_identity(report) for report in editorial}
         item = {
             **best,
             "published_at": newest["published_at"],

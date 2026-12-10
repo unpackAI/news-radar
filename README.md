@@ -13,7 +13,7 @@ unpackAI News Radar brings together lab announcements, software releases, resear
 ## Follow the signal
 
 - **Latest** is the chronological feed. **Top stories (24h)** is the daily shortlist. **Top Weekly News** is the seven-day view.
-- Choose English, Simplified Chinese, Russian, Spanish, French, German, Arabic, Hindi, Bengali, or Portuguese. The dashboard translates visible headlines, summaries, and related report titles on the server. Story links open the original publications.
+- Choose English, Simplified Chinese, Russian, Spanish, French, German, Arabic, Hindi, Bengali, or Portuguese. The dashboard loads saved translations. The original text is visible while a new translation is being prepared. Story links open the original publications.
 - Select **Connect App** beside the feed to get the [API guide](docs/feed_api.md) for newsletters, bots, and dashboards.
 
 ## How the Radar works
@@ -24,15 +24,18 @@ flowchart TB
     Discovery["News trackers and publishers"] --> Collect
     Collect --> Merge["Group coverage and keep original links"]
     Merge --> Store[("Publish a seven-day snapshot")]
-    Store --> Read["Dashboard with daily and weekly rankings"]
     Store --> JSON["JSON feed for apps and bots"]
+    Store --> Translate["Prepare translations in the background"]
+    Translate --> Languages[("Save 10 language versions")]
+    Store --> Read["Dashboard with daily and weekly rankings"]
+    Languages --> Read
 ```
 
 The Radar checks due sources in parallel at startup, then waits five minutes after each round. It checks AIHOT at most every 15 minutes, Upcurrent and NewsNow every 30 minutes, and LearnPrompt, Horizon, and Latent Space AINews hourly. [AIHOT limits](https://aihot.news/en/agent?tab=api) · [Upcurrent update schedule](https://upcurrent.dev/data.html) · [LearnPrompt workflow](https://github.com/LearnPrompt/ai-news-radar/blob/master/.github/workflows/update-news.yml)
 
-The dashboard shows saved stories as soon as the snapshot arrives and checks for a newer snapshot about every 30 seconds while the tab is open. Opening the dashboard, reloading the page, and reading the API all use the saved feed. The dashboard shares article data across ranked views and reuses completed translations as you browse.
+The dashboard shows saved stories as soon as the snapshot arrives and checks for a newer version about every 30 seconds while the tab is open. A background worker prepares headlines first, then summaries and related report titles. It saves the results on disk for reuse across visitors and server restarts.
 
-The Radar groups related articles, favors firsthand links when choosing a representative story, and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency.
+The Radar groups related articles using original links and matching evidence in headlines, including cross-language coverage of the same IPO. It favors firsthand links when choosing a representative story and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency. Expand a story's related reports for the other publishers' links.
 
 ### When a source goes quiet
 

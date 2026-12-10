@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import subprocess
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -23,6 +24,7 @@ WORKER_PATH = Path(__file__).parent / "translation_worker.mjs"
 RUNTIME_PATH = MODEL_DIRECTORY.parent / "translation_runtime" / "node_modules" / "@mkljczk" / "bergamot-translator"
 RETENTION = timedelta(days=7)
 CACHE_LIMIT = 8192
+NICE_EXECUTABLE = shutil.which("nice")
 HAN_PATTERN = re.compile(r"[\u3400-\u9fff\U00020000-\U0002fa1f]")
 CYRILLIC_PATTERN = re.compile(r"[\u0400-\u052f]")
 
@@ -44,9 +46,12 @@ class NewsTranslator:
         self._lock = Lock()
 
     def _run_worker(self, source, target, texts):
+        command = ["node", str(WORKER_PATH), str(self.model_directory), str(RUNTIME_PATH)]
+        if NICE_EXECUTABLE:
+            command[:0] = [NICE_EXECUTABLE, "-n", "10"]
         try:
             result = subprocess.run(
-                ["node", str(WORKER_PATH), str(self.model_directory), str(RUNTIME_PATH)],
+                command,
                 input=json.dumps({"source": source, "target": target, "texts": texts, "modelPairs": MODEL_PAIRS}),
                 text=True, encoding="utf-8", capture_output=True, timeout=30, check=True,
             )
@@ -94,12 +99,26 @@ class NewsTranslator:
             # Each inbound model exits before the single target model is loaded.
             by_english = defaultdict(list)
             for source, texts in pending.items():
-                english = list(texts)
-                if source != "en":
-                    english = self._run_worker(source, "en", english)
-                for pivot, entry in zip(english, texts.items()):
+                english = dict.fromkeys(texts)
+                if source == "en":
+                    english.update((text, text) for text in texts)
+                else:
+                    missing = [text for text in texts if ("en", text) not in self._cache]
+                    if missing:
+                        for text, pivot in zip(missing, self._run_worker(source, "en", missing)):
+                            if pivot:
+                                expires = max(stamp for _, stamp in texts[text]) + RETENTION
+                                self._cache["en", text] = pivot, expires
+                    for text in texts:
+                        if ("en", text) in self._cache:
+                            english[text], expires = self._cache["en", text]
+                            latest = max(stamp for _, stamp in texts[text]) + RETENTION
+                            self._cache["en", text] = english[text], max(expires, latest)
+                            self._cache.move_to_end(("en", text))
+                for text, references in texts.items():
+                    pivot = english[text]
                     if pivot:
-                        by_english[pivot].append(entry)
+                        by_english[pivot].append((text, references))
 
             translated = list(by_english)
             if translated and language != "en":

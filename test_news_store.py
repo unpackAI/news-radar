@@ -217,6 +217,120 @@ class NewsStoreTests(TestCase):
         self.assertEqual(result["items"][0]["report_count"], 2)
         self.assertEqual(result["items"][1]["report_count"], 1)
 
+    def test_short_matching_submission_links_to_its_original_article(self):
+        original = {
+            **article("learnprompt", "annual-report", timedelta(hours=1)),
+            "title": "State of AI, 2026",
+            "url": "https://openrouter.ai/state-of-ai/2026",
+            "publisher": "OpenRouter",
+        }
+        discussion = {**original, "url": "https://news.ycombinator.com/item?id=50810899",
+                      "publisher": "Hacker News"}
+        unrelated = {**original, "url": "https://example.org/annual-report",
+                     "published_at": (NOW - timedelta(hours=1, minutes=1)).isoformat()}
+        result = NewsStore(self.cache, {"learnprompt": "LearnPrompt"},
+                           lambda *args, **kwargs: [original, discussion, unrelated]).refresh(NOW)
+        self.assertEqual(len(result["items"]), 2)
+        story = result["items"][0]
+        self.assertEqual(story["url"], original["url"])
+        self.assertEqual(story["publisher_count"], 1)
+        self.assertEqual({report["url"] for report in story["reports"]}, {original["url"], discussion["url"]})
+
+    def test_discussion_link_stays_separate_if_original_cannot_be_identified(self):
+        shared = {**article("learnprompt", "annual-report", timedelta(hours=1)), "title": "State of AI, 2026"}
+        urls = ["https://news.ycombinator.com/item?id=50810899", "https://openrouter.ai/state-of-ai/2026",
+                "https://example.org/annual-report"]
+        result = NewsStore(self.cache, {"learnprompt": "LearnPrompt"}, lambda *args, **kwargs: [
+            {**shared, "url": url} for url in urls
+        ]).refresh(NOW)
+        self.assertEqual({item["url"] for item in result["items"]}, set(urls))
+
+    def test_groups_cross_language_ipo_filing_reports_and_preserves_their_links(self):
+        sources = {"opentrends": "OpenTrends", "newsnow": "NewsNow"}
+        reuters = {
+            **article("opentrends", "target", timedelta(minutes=14)),
+            "title": "Sources: DeepSeek is targeting a $250B valuation for its upcoming Shanghai IPO, "
+                     "aiming to file documents by February 6, 2027, ahead of a mid-2027 debut (Reuters)",
+            "url": "https://www.techmeme.com/261210/p9#a261210p9",
+            "publisher": "Techmeme",
+        }
+        wallstreet = {
+            **article("newsnow", "target", timedelta(minutes=12)),
+            "title": "DeepSeek计划在明年2月初前提交IPO文件",
+            "url": "https://wallstreetcn.com/livenews/3213347",
+            "publisher": "WallStreetCN",
+        }
+        ithome = {
+            **article("newsnow", "target", timedelta(minutes=7)),
+            "title": "DeepSeek 被曝正寻求 2500 亿美元 IPO 估值：计划春节前递交上市申请，2027 年冲刺科创板",
+            "url": "https://www.ithome.com/1/040/041.htm",
+            "publisher": "IT Home",
+        }
+        table = {"opentrends": [reuters], "newsnow": [wallstreet, ithome]}
+        result = NewsStore(self.cache, sources, lambda source, now, **kwargs: table[source]).refresh(NOW)
+        self.assertEqual(len(result["items"]), 1)
+        story = result["items"][0]
+        self.assertEqual(story["source_ids"], list(sources))
+        self.assertEqual(story["publisher_count"], 3)
+        self.assertEqual({report["url"] for report in story["reports"]},
+                         {item["url"] for item in (reuters, wallstreet, ithome)})
+        self.assertEqual(result["top_stories"][0]["reports"], story["reports"])
+        self.assertEqual(result["top_weekly_stories"][0]["reports"], story["reports"])
+
+    def test_ipo_filing_coverage_with_conflicting_signals_stays_separate(self):
+        headlines = {
+            "primary": "Anthropic plans to file IPO documents by February 6, 2027 at a $125B valuation",
+            "other_issuer": "OpenAI计划在明年2月初前提交IPO文件",
+            "later_filing": "Anthropic计划在明年2月下旬提交IPO文件",
+            "next_year": "Anthropic计划在2028年2月初前提交IPO文件",
+            "different_valuation": "Anthropic计划在明年2月初前提交IPO文件，估值 2000 亿美元",
+            "completed": "Anthropic files IPO documents at a $125B valuation",
+        }
+        table = {"learnprompt": [
+            {**article("learnprompt", slug, timedelta(minutes=10 + index)), "title": title}
+            for index, (slug, title) in enumerate(headlines.items())
+        ]}
+        result = NewsStore(self.cache, {"learnprompt": "LearnPrompt"},
+                           lambda source, now, **kwargs: table[source]).refresh(NOW)
+        self.assertEqual({item["title"] for item in result["items"]}, set(headlines.values()))
+
+    def test_similar_ipo_headlines_do_not_override_conflicting_filing_dates(self):
+        titles = [f"Anthropic plans to file IPO documents by {part} February 2027 for a US market debut"
+                  for part in ("early", "late")]
+        items = [{**article("learnprompt", str(index), timedelta(minutes=10 + index)), "title": title}
+                 for index, title in enumerate(titles)]
+        result = NewsStore(self.cache, {"learnprompt": "LearnPrompt"},
+                           lambda source, now, **kwargs: items).refresh(NOW)
+        self.assertEqual({item["title"] for item in result["items"]}, set(titles))
+
+    def test_keeps_ipo_report_separate_when_multiple_events_match(self):
+        titles = [
+            "Anthropic plans to file IPO documents by February 6, 2027, at a $125B valuation",
+            "Anthropic plans to file IPO documents by February 6, 2027, at a $200B valuation",
+            "Anthropic计划在明年2月初前提交IPO文件",
+        ]
+        items = [{**article("learnprompt", str(index), timedelta(minutes=10 + index)), "title": title}
+                 for index, title in enumerate(titles)]
+        result = NewsStore(self.cache, {"learnprompt": "LearnPrompt"},
+                           lambda source, now, **kwargs: items).refresh(NOW)
+        self.assertEqual({item["title"] for item in result["items"]}, set(titles))
+
+    def test_ipo_reversal_and_completed_filing_do_not_merge_with_the_plan(self):
+        subject = "DeepSeek"
+        details = "Shanghai IPO documents by February 6, 2027 at a $250B valuation, sources say"
+        plan = f"{subject} plans to file {details}"
+        sources = {"learnprompt": "LearnPrompt"}
+        for alternative in (f"{subject} denies plans to file {details}", f"{subject} files {details}"):
+            for ordered in ((plan, alternative), (alternative, plan)):
+                with self.subTest(ordered=ordered), TemporaryDirectory() as directory:
+                    items = [
+                        {**article("learnprompt", str(index), timedelta(minutes=10 + index)), "title": title}
+                        for index, title in enumerate(ordered)
+                    ]
+                    result = NewsStore(Path(directory) / "feed.json", sources,
+                                       lambda *args, **kwargs: items).refresh(NOW)
+                    self.assertEqual({item["title"] for item in result["items"]}, set(ordered))
+
     def test_top_stories_use_recent_corroboration_and_skip_observed_items(self):
         launch = {
             **article("learnprompt", "launch", timedelta(hours=4)),
