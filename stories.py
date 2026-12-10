@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from event_coverage import product_plan_key
+
 
 TRACKING_PARAMETERS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
 TITLE_WORDS = re.compile(r"[a-z]+(?:\d+(?:\.\d+)*)?|\d+(?:\.\d+)*|[\u3400-\u9fff]+")
@@ -54,6 +56,30 @@ USD_AMOUNT = re.compile(
 USD_UNITS = {"trillion": 12, "t": 12, "billion": 9, "b": 9, "million": 6, "m": 6,
              "万亿": 12, "亿": 8, "万": 4}
 VALUATION = re.compile(r"\b(?:valuation|market value)\b|估值", re.I)
+TIME_ENGLISH = r"time(?: magazine)?"
+TIME_AUTHOR_CREDIT = re.compile(rf"\([^()/]+/\s*{TIME_ENGLISH}\)\s*$", re.I)
+TIME_DISTINCTION_ENGLISH = (
+    r"(?:(?P<year>20[0-9]{2})\s+)?person of the year\b"
+    r"(?:\s+(?:for\s+)?(?P<year_after>20[0-9]{2})\b)?"
+)
+TIME_AWARD_ANNOUNCEMENTS = (
+    re.compile(rf"^(?:in (?P<year_before>20[0-9]{{2}}),? )?{TIME_ENGLISH} "
+               rf"(?:names?|named|selects?|selected|chooses?|chose) (?P<recipient>[^,;:]+?) "
+               rf"(?:as )?(?:its |the )?{TIME_DISTINCTION_ENGLISH}"),
+    re.compile(rf"^(?P<recipient>[^,;:]+?) (?:(?:is|was|has been) )?"
+               rf"(?:(?:named|chosen|elected|selected)(?: as)?|wins|won) (?:the )?"
+               rf"{TIME_ENGLISH}(?:'s)? {TIME_DISTINCTION_ENGLISH}"),
+    re.compile(r"^(?P<recipient>[^，。；：]+?)\s*(?:当选|获选|获评|被评为|被选为)\s*"
+               r"(?:《\s*时代(?:周刊)?\s*》|时代周刊)\s*(?:的\s*)?"
+               r"(?:(?P<year>20[0-9]{2})\s*年?\s*)?年度人物"),
+)
+UNCONFIRMED_AWARD = re.compile(
+    r"\b(?:candidate|contender|finalist|nominee|nominated|shortlist(?:ed)?|odds|prediction|"
+    r"could|might|expected|likely|would|will|denies|not|never)\b|提名|候选|入围|可能|预计|有望|无缘|否认|未当选"
+)
+EXECUTIVE_ROLE = re.compile(r"\b(?:ceo|chief executive(?: officer)?|co-founder)\b|首席执行官|联合创始人")
+PERSON_RECIPIENT = re.compile(r"[a-z]{2,}(?:['-][a-z]{2,})?(?: [a-z]{1,}(?:['-][a-z]{2,})?){1,4}|[\u3400-\u9fff]{2,16}")
+PERSON_NAME_ALIASES = {"达里奥阿莫代伊": "dario amodei"}
 COMMON_WORDS = set("a an ai and as at by for from in into is it its of on the to with launches "
                    "launch released releases introduces announces new 最新 发布 正式".split())
 PRIMARY_HOSTS = {
@@ -275,6 +301,53 @@ def ipo_stage(title):
     return None
 
 
+def time_award_key(report):
+    """Read the winner and edition from a confirmed TIME Person of the Year headline."""
+    title = report["title"]
+    if not ("person of the year" in title.casefold() or "年度人物" in title):
+        return None
+    text = " ".join(unicodedata.normalize("NFKC", title).casefold().replace("’", "'").split())
+    for pattern in TIME_AWARD_ANNOUNCEMENTS:
+        match = pattern.match(text)
+        if match:
+            break
+    else:
+        return None
+    # A grammatical match may end right before a word like “finalist”.
+    continuation = re.split(r"[,;:.，。；：]", text[match.end():], maxsplit=1)[0]
+    if UNCONFIRMED_AWARD.search(text[:match.end()] + continuation):
+        return None
+    recipient = EXECUTIVE_ROLE.split(match["recipient"], maxsplit=1)[-1].strip()
+    if re.fullmatch(r"[\u3400-\u9fff\s·・•]+", recipient):
+        recipient = re.sub(r"[\s·・•]", "", recipient)
+    if not PERSON_RECIPIENT.fullmatch(recipient):
+        return None
+    recipient = PERSON_NAME_ALIASES.get(recipient, recipient)
+
+    years = {value for name, value in match.groupdict().items() if name.startswith("year") and value}
+    if len(years) > 1:
+        return None
+    if years:
+        edition = int(years.pop())
+    else:
+        # TIME covers this annual announcement in December. Other dates need an explicit edition.
+        stamp = read_timestamp(report["published_at"])
+        if report.get("time_basis") == "observed" or not stamp or stamp.month != 12:
+            return None
+        edition = stamp.year
+    return "time.com", "person of the year", recipient, edition
+
+
+def contextual_event_key(report):
+    if report.get("kind") in {"digest", "trend"}:
+        return None
+    if award := time_award_key(report):
+        return ("award", *award)
+    if plan := product_plan_key(report):
+        return ("product_plan", *plan)
+    return None
+
+
 def hacker_news_discussion(url):
     return (url.startswith("https://news.ycombinator.com/item?")
             and re.search(r"[?&]id=[0-9]+(?:&|$)", url) is not None)
@@ -302,6 +375,8 @@ def link_hacker_news_discussions(original_items, links):
 
 def publisher_identity(report):
     # Distinguish authors on platforms from publishers on their own sites.
+    if report.get("credited_publisher"):
+        return report["credited_publisher"]
     parts = urlsplit(canonical_url(report["url"]))
     host = parts.hostname
     segments = parts.path.strip("/").split("/")
@@ -367,17 +442,22 @@ def group_stories(records, source_order, now, weekly_window):
         representative = max((best_original[url] for url in main), key=report_quality)
         components.append((representative, component))
 
-    # Upstream links give explicit event groups. Close headline matches combine
-    # reports with separate URLs within a short window.
+    # Recognized events need matching facts. Other reports can match by title.
+    known_events = {url: {key for report in reports if (key := contextual_event_key(report))}
+                    for url, reports in by_url.items()}
     events = []
     term_index = defaultdict(set)
     launch_index = defaultdict(set)
+    event_index = defaultdict(set)
     components = sorted(merge_ipo_coverage(components), key=lambda entry: entry[0]["published_at"], reverse=True)
     for item, component, filing in components:
         signature = title_signature(item["title"])
         stage = ipo_stage(item["title"])
         timestamp = read_timestamp(item["published_at"])
         eligible = item.get("kind") not in {"digest", "trend"}
+        component_keys = set().union(*(known_events[url] for url in component))
+        event_key = next(iter(component_keys)) if eligible and len(component_keys) == 1 else None
+        window = timedelta(hours=6 if event_key and event_key[0] == "product_plan" else 36)
         launches = set()
         if eligible:
             for key in component:
@@ -386,13 +466,14 @@ def group_stories(records, source_order, now, weekly_window):
         match = None
         if eligible:
             same_launch = set().union(*(launch_index[key] for key in launches))
-            candidates = same_launch.union(*(term_index[word] for word in signature[0]))
+            candidates = (event_index[event_key] if event_key else
+                          same_launch.union(*(term_index[word] for word in signature[0])))
             match = next(
                 (events[i] for i in sorted(candidates)
-                 if abs(events[i]["time"] - timestamp) <= timedelta(hours=36)
+                 if abs(events[i]["time"] - timestamp) <= window
                  and not (filing and events[i]["filing"])
                  and (not stage or not events[i]["stage"] or stage == events[i]["stage"])
-                 and (i in same_launch or similar_titles(events[i]["signature"], signature))),
+                 and (event_key or i in same_launch or similar_titles(events[i]["signature"], signature))),
                 None,
             )
         if match is not None:
@@ -400,13 +481,15 @@ def group_stories(records, source_order, now, weekly_window):
             match["stage"] = match["stage"] or stage
             match["filing"] = match["filing"] or filing
         else:
-            if eligible:
+            if event_key:
+                event_index[event_key].add(len(events))
+            elif eligible:
                 for word in signature[0]:
                     term_index[word].add(len(events))
                 for key in launches:
                     launch_index[key].add(len(events))
             events.append({"urls": component, "time": timestamp, "signature": signature,
-                           "filing": filing, "stage": stage})
+                           "filing": filing, "stage": stage, "key": event_key})
 
     stories = []
     top_stories = []
@@ -415,6 +498,15 @@ def group_stories(records, source_order, now, weekly_window):
     for event in events:
         keys = sorted(event["urls"])
         primary = [best_original[key] for key in keys if key in best_original]
+        event_key = event["key"]
+        if event_key:
+            _, issuer, *_ = event_key
+            preferred = [best_by_url[key] for key in keys if urlsplit(key).hostname == issuer
+                         and event_key in known_events[key]]
+            if not preferred and event_key[0] == "award":
+                preferred = [report for key in keys for report in original_items.get(key, ())
+                             if TIME_AUTHOR_CREDIT.search(report["title"]) and contextual_event_key(report) == event_key]
+            primary = preferred or primary
         best = max(primary, key=lambda report: (
             report_quality(report)[:3],
             not hacker_news_discussion(canonical_url(report["url"])),
@@ -428,6 +520,8 @@ def group_stories(records, source_order, now, weekly_window):
         for key in keys:
             report = best_by_url[key]
             providers = {entry["source_id"] for entry in by_url[key]}
+            if event_key and event_key[0] == "product_plan" and event_key in known_events[key]:
+                report = {**report, "credited_publisher": event_key[1]}
             reports.append({**report, "source_ids": [source for source in source_order if source in providers]})
         editorial = [report for key, report in zip(keys, reports) if not hacker_news_discussion(key)] or reports
         evidence = [report for report in editorial if report.get("time_basis") != "observed"]

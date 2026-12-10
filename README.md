@@ -35,7 +35,7 @@ The Radar checks due sources in parallel at startup, then waits five minutes aft
 
 The dashboard shows saved stories as soon as the snapshot arrives and checks for a newer version about every 30 seconds while the tab is open. A background worker prepares headlines first, then summaries and related report titles. It saves the results on disk for reuse across visitors and server restarts.
 
-The Radar groups related articles using original links and matching evidence in headlines, including cross-language coverage of the same IPO. It favors firsthand links when choosing a representative story and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency. Expand a story's related reports for the other publishers' links.
+The Radar groups related articles using original links and details that identify the same event. It can match cross-language coverage of IPO filings, TIME's Person of the Year, and plans for mobile AI devices with the same credited original publisher. It favors firsthand links when choosing a representative story and ranks the daily and weekly views using independent coverage, firsthand evidence, and recency. Expand a story's related reports for the other publishers' links.
 
 ### When a source goes quiet
 
